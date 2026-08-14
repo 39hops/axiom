@@ -24,6 +24,7 @@
 #include <ax/sym/oracle.hpp>
 #include <ax/sym/parse.hpp>
 #include <ax/sym/print.hpp>
+#include <ax/sym/print_lean.hpp>
 #include <ax/sym/risch.hpp>
 
 #include <pybind11/stl.h>
@@ -77,7 +78,8 @@ PYBIND11_MODULE(axiom_sym, m) {
       "tuple (parse/diff/canonical/equivalence, verify_edge, "
       "dead_mask/dead_reason, predecessors/successors/successors_dist, "
       "solve/solve_batch, emit_chain, frontier_eval, gate_battery, "
-      "PyRand, count_ops — 18 names); "
+      "PyRand, count_ops, replay_verify/verify_size_reject_count, "
+      "LeanCert/to_lean/sidecar_line — 23 names); "
       "version-assert on INTERFACE_VERSION, provenance in GIT_SHA/"
       "BUILD_TIME. Verdicts are strings; UNDECIDED means fall back to "
       "sympy, never treat as valid.";
@@ -914,6 +916,65 @@ PYBIND11_MODULE(axiom_sym, m) {
       "semantics) — the tabula-rasa lineage's eval; cross-lab score "
       "checks are one call, no sympy in the loop.");
 
+  // ---------------- relay 2026-08-11-1 asks 1 + 5 (batch, IV 7) --
+  m.def(
+      "replay_verify",
+      [](const sym::expr& root, const std::vector<std::string>& history,
+         long long deadline_ms) {
+        std::optional<std::chrono::steady_clock::time_point> deadline;
+        if (deadline_ms > 0)
+          deadline = std::chrono::steady_clock::now() +
+                     std::chrono::milliseconds(deadline_ms);
+        return ax::search::replay_verify(
+            root, history, ax::search::default_rules(), deadline);
+      },
+      py::arg("root"), py::arg("history"), py::arg("deadline_ms") = 0,
+      py::call_guard<py::gil_scoped_release>(),
+      "OUR full-chain verifier, not a Python composition of edges: "
+      "re-verify a winning path (bare rule names, backtracking over "
+      "same-name siblings) at verify_p=1. The soundness boundary the "
+      "search itself pays.");
+  m.def("verify_size_reject_count",
+        &ax::search::verify_size_reject_count,
+        "Running thread-local count of verify_edge size-gate "
+        "rejections — read per-root deltas so a reject is "
+        "distinguishable from size-guard censoring.");
+
+  py::class_<sym::lean_cert>(m, "LeanCert")
+      .def_readonly("eligible", &sym::lean_cert::eligible)
+      .def_readonly("reflexive", &sym::lean_cert::reflexive,
+                    "Printed sides byte-identical (closes by rfl); "
+                    "filter before any verified-AND-distinct use.")
+      .def_readonly("statement", &sym::lean_cert::statement)
+      .def_readonly("tactic", &sym::lean_cert::tactic)
+      .def_readonly("lhs", &sym::lean_cert::lhs)
+      .def_readonly("rhs", &sym::lean_cert::rhs)
+      .def_readonly("atoms", &sym::lean_cert::atoms,
+                    "(atom name, generalized subterm sstr) pairs, "
+                    "first-appearance order.");
+  m.def(
+      "to_lean",
+      [](const std::string& lhs_raw, const std::string& rhs_raw,
+         const std::string& var) {
+        return sym::to_lean(lhs_raw, rhs_raw, var_of(var));
+      },
+      py::arg("lhs"), py::arg("rhs"), py::arg("var") = "x",
+      py::call_guard<py::gil_scoped_release>(),
+      "Lean 4 certificate for lhs == rhs (identity in var, atoms "
+      "universally quantified). Takes RAW sstr strings — the "
+      "fractional-pow eligibility fence runs lexically before "
+      "parsing, so pass the original text, not a reprint.");
+  m.def(
+      "sidecar_line",
+      [](const std::string& id, const sym::lean_cert& c) {
+        return sym::sidecar_line(id, c);
+      },
+      py::arg("id"), py::arg("cert"),
+      py::call_guard<py::gil_scoped_release>(),
+      "One sidecar JSONL row for a certificate: "
+      "{\"id\",\"lhs\",\"rhs\",\"lean\",\"tactic\",\"reflexive\","
+      "\"atoms\"}.");
+
   // -------------------------------------------- versioned interface
   // Friendly-fire doctrine: llmopt version-asserts at arm time. Bump
   // INTERFACE_VERSION on ANY breaking change to a pinned name's
@@ -934,7 +995,12 @@ PYBIND11_MODULE(axiom_sym, m) {
   //       a silent partial), + GIT_SHA/BUILD_TIME provenance attrs,
   //       + PyRand (bit-exact random.Random twin), + count_ops
   //       (sympy-exact)
-  m.attr("INTERFACE_VERSION") = 6;
+  //   7 = the relay 2026-08-11-1 counter-book batch, one bump:
+  //       + replay_verify, verify_size_reject_count, LeanCert,
+  //       to_lean, sidecar_line here; the RNS/CRT + NPRIMES +
+  //       anchor2 ledger + acc-gemm/sha256 exposures land on
+  //       intbirth (which gains INTERFACE_VERSION = 1)
+  m.attr("INTERFACE_VERSION") = 7;
   // Build provenance (relay 2026-08-14-1 ask 1): baked at compile
   // time — the version handshake alone cannot tell two builds apart.
   m.attr("GIT_SHA") = AX_GIT_SHA;
@@ -944,5 +1010,7 @@ PYBIND11_MODULE(axiom_sym, m) {
       "equivalent_mod_const", "verify_edge", "dead_mask", "dead_reason",
       "predecessors", "successors", "successors_dist", "solve",
       "solve_batch", "emit_chain", "frontier_eval", "gate_battery",
-      "PyRand", "count_ops");
+      "PyRand", "count_ops", "replay_verify",
+      "verify_size_reject_count", "LeanCert", "to_lean",
+      "sidecar_line");
 }

@@ -19,7 +19,10 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <ax/core/nt.hpp>
+#include <ax/core/rns.hpp>
 #include <ax/nn/exact_anchor.hpp>
+#include <ax/nn/exact_anchor2.hpp>
 #include <ax/nn/intbirth.hpp>
 
 #include <ax_provenance.hpp>
@@ -73,6 +76,47 @@ contract contract_from_dict(const py::dict& d) {
   c.precision = geti("PRECISION", c.precision);
   return c;
 }
+
+// ---- relay 2026-08-11-1 helpers: exact int traffic --------------
+// Arbitrary-precision values cross the bridge as Python ints; the
+// decimal-string path through bigint keeps every conversion exact.
+ax::bigint pyint_to_big(const py::object& x) {
+  return ax::bigint(py::str(x).cast<std::string>());
+}
+py::object big_to_pyint(const ax::bigint& x) {
+  return py::module_::import("builtins").attr("int")(x.to_string());
+}
+py::object i128_to_pyint(__int128 v) {
+  const bool neg = v < 0;
+  unsigned __int128 a = neg ? -(unsigned __int128)v : (unsigned __int128)v;
+  py::object r =
+      py::int_((unsigned long long)(a >> 64)).attr("__lshift__")(64);
+  r = r.attr("__add__")(py::int_((unsigned long long)a));
+  return neg ? r.attr("__neg__")() : r;
+}
+py::list i128s_to_pylist(const std::vector<__int128>& v) {
+  py::list out;
+  for (const __int128 x : v) out.append(i128_to_pyint(x));
+  return out;
+}
+__int128 pyint_to_i128(const py::object& x) {
+  // hi via >>64 must fit a signed 64-bit — rejects >128-bit input
+  const long long hi = x.attr("__rshift__")(64).cast<long long>();
+  const unsigned long long lo =
+      x.attr("__and__")(py::int_(0xffffffffffffffffull))
+          .cast<unsigned long long>();
+  return ((__int128)hi << 64) | lo;
+}
+
+const ax::rns::ctx& cached_ctx(int k) {
+  if (k <= 0) throw std::runtime_error("rns: k must be positive");
+  static std::map<int, ax::rns::ctx> cache;
+  auto it = cache.find(k);
+  if (it == cache.end())
+    it = cache.emplace(k, ax::rns::ctx::make(k)).first;
+  return it->second;
+}
+std::vector<std::uint64_t> rns_basis(int k) { return cached_ctx(k).P; }
 
 Mat to_mat(const Arr& a) {
   Mat m(std::size_t(a.size()));
@@ -462,4 +506,232 @@ PYBIND11_MODULE(intbirth, m) {
       .def_property_readonly("step_count", &moe_birth::step_count)
       .def_property_readonly("loss", &moe_birth::last_loss)
       .def_property_readonly("nz", &moe_birth::nz_last);
+
+  // ============== relay 2026-08-11-1 exposure batch ==============
+  // Counter-book primitives: the house independently recomputes our
+  // results with OUR code, never a Python reimplementation.
+
+  // ---- ask 6: wide-accumulator gemms + sha256 -------------------
+  // Acc values cross the bridge as exact Python ints (row-major flat
+  // list): the house sums several acc results (or folds a divisor)
+  // in exact arithmetic, then finalize_rdiv places the ONE rounding.
+  m.def(
+      "gemm_acc",
+      [](const Arr& a, const Arr& w) {
+        if (a.ndim() != 2 || w.ndim() != 2 || a.shape(1) != w.shape(1))
+          throw std::runtime_error("gemm_acc: want a[r,K], w[N,K]");
+        const auto y = ax::nn::ib::core::gemm_acc<i64, __int128>(
+            to_mat(a), int(a.shape(0)), int(a.shape(1)), to_mat(w),
+            int(w.shape(0)));
+        return i128s_to_pylist(y);
+      },
+      py::arg("a"), py::arg("w"),
+      "a[r,K] @ w[N,K]^T summed in the shipped Q32 accumulator "
+      "(__int128), UNROUNDED: flat row-major list of exact ints "
+      "[r*N]. Compose sums house-side, then finalize_rdiv.");
+  m.def(
+      "gemm_nt_acc",
+      [](const Arr& a, const Arr& w) {
+        if (a.ndim() != 2 || w.ndim() != 2 || a.shape(1) != w.shape(0))
+          throw std::runtime_error("gemm_nt_acc: want a[r,K], w[K,N]");
+        const auto y = ax::nn::ib::core::gemm_nt_acc<i64, __int128>(
+            to_mat(a), int(a.shape(0)), int(a.shape(1)), to_mat(w),
+            int(w.shape(1)));
+        return i128s_to_pylist(y);
+      },
+      py::arg("a"), py::arg("w"),
+      "a[r,K] @ w[K,N], wide unrounded (see gemm_acc).");
+  m.def(
+      "gemm_xty_acc",
+      [](const Arr& x, const Arr& y) {
+        if (x.ndim() != 2 || y.ndim() != 2 || x.shape(0) != y.shape(0))
+          throw std::runtime_error("gemm_xty_acc: want x[r,K], y[r,N]");
+        const auto o = ax::nn::ib::core::gemm_xty_acc<i64, __int128>(
+            to_mat(x), int(x.shape(0)), int(x.shape(1)), to_mat(y),
+            int(y.shape(1)));
+        return i128s_to_pylist(o);
+      },
+      py::arg("x"), py::arg("y"),
+      "x[r,K]^T @ y[r,N] (the dW outer form), wide unrounded "
+      "[K*N] (see gemm_acc).");
+  m.def(
+      "finalize_rdiv",
+      [](const py::sequence& vals, py::object d) {
+        std::vector<__int128> a;
+        a.reserve(vals.size());
+        for (auto v : vals)
+          a.push_back(pyint_to_i128(
+              py::reinterpret_borrow<py::object>(v)));
+        const auto r = ax::nn::ib::core::finalize_rdiv<
+            i64, __int128, ax::nn::ib::core::RoundHalfAway>(
+            a, pyint_to_i128(d));
+        return to_arr(r, {py::ssize_t(r.size())});
+      },
+      py::arg("vals"), py::arg("d"),
+      "The single post-sum rounding: RoundHalfAway div of each wide "
+      "value by d at accumulator width, narrowed to int64 (throws on "
+      "narrow overflow, and on inputs beyond 128 bits). Placement "
+      "identical to the engine's gemm-then-rdiv.");
+  m.def(
+      "sha256",
+      [](const py::bytes& data) {
+        ax::nn::ib::detail::sha256 h;
+        const std::string_view sv = data;
+        h.update(sv.data(), sv.size());
+        return h.hex();
+      },
+      py::arg("data"),
+      "Hex sha256 of a byte string with the ENGINE's hasher (FIPS "
+      "180-4) — digest byte streams with our implementation instead "
+      "of trusting an external one matches.");
+
+  // ---- asks 2+3: RNS/CRT reconstruction + NPRIMES ladder --------
+  m.def("rns_primes", &rns_basis,
+        py::arg("k"),
+        "The pinned prime basis: the k largest primes below 2^61, "
+        "deterministic on every build/platform (rns::ctx::make). "
+        "Regenerate and check the NPRIMES ladder independently.");
+  m.def(
+      "rns_to_res",
+      [](py::object num, py::object den, int k) {
+        const ax::rational v(pyint_to_big(num), pyint_to_big(den));
+        const auto [res, ok] = ax::rns::to_res(v, cached_ctx(k));
+        return py::make_tuple(res, ok);
+      },
+      py::arg("num"), py::arg("den"), py::arg("k"),
+      "rational num/den -> (residues, ok) over the pinned k-prime "
+      "basis; ok[i]=0 marks a pole (p | den).");
+  m.def(
+      "rns_reconstruct",
+      [](const std::vector<std::uint64_t>& res,
+         const std::vector<std::uint8_t>& okm, int k) {
+        const auto rec = ax::rns::reconstruct(res, okm, cached_ctx(k));
+        py::dict out;
+        out["ok"] = rec.ok;
+        out["num"] = rec.ok ? big_to_pyint(rec.v.num()) : py::none();
+        out["den"] = rec.ok ? big_to_pyint(rec.v.den()) : py::none();
+        return out;
+      },
+      py::arg("res"), py::arg("okm"), py::arg("k"),
+      "CRT over clean primes (2 held out as verifiers) + ext-Euclid "
+      "rational reconstruction + held-out verification: hand OUR "
+      "reconstruct YOUR residues. ok=False is an exhausted modulus, "
+      "never a wrong value.");
+  m.def("addm", &ax::rns::addm, py::arg("a"), py::arg("b"), py::arg("p"));
+  m.def("subm", &ax::rns::subm, py::arg("a"), py::arg("b"), py::arg("p"));
+  m.def("mulm", &ax::rns::mulm, py::arg("a"), py::arg("b"), py::arg("p"));
+  m.def("powm", &ax::rns::powm, py::arg("a"), py::arg("e"), py::arg("p"));
+  m.def("invm", &ax::rns::invm, py::arg("a"), py::arg("p"),
+        "Fermat inverse (p prime).");
+  m.def(
+      "res_of",
+      [](py::object x, std::uint64_t p) {
+        return ax::rns::res_of(pyint_to_big(x), p);
+      },
+      py::arg("x"), py::arg("p"),
+      "Residue of a signed integer mod p, in [0, p).");
+  m.def(
+      "is_prime",
+      [](py::object n) {
+        try {
+          return ax::is_prime(n.cast<std::uint64_t>());
+        } catch (const py::cast_error&) {
+          return ax::is_prime(pyint_to_big(n));
+        }
+      },
+      py::arg("n"),
+      "Deterministic Miller-Rabin for 64-bit n; probabilistic "
+      "(25 rounds, error < 4^-25) beyond.");
+  m.def(
+      "factor",
+      [](std::uint64_t n) { return ax::factor(n); },
+      py::arg("n"),
+      "Prime factorization, ascending with multiplicity "
+      "(Pollard rho + trial division).");
+  m.def(
+      "modinv",
+      [](py::object a, py::object mod) {
+        return big_to_pyint(
+            ax::modinv(pyint_to_big(a), pyint_to_big(mod)));
+      },
+      py::arg("a"), py::arg("m"),
+      "Modular inverse in [0, m); ValueError-class throw when "
+      "gcd(a, m) != 1.");
+  m.def(
+      "crt",
+      [](const std::vector<std::pair<py::object, py::object>>& congr) {
+        std::vector<std::pair<ax::bigint, ax::bigint>> c;
+        c.reserve(congr.size());
+        for (const auto& [r, mm] : congr)
+          c.emplace_back(pyint_to_big(r), pyint_to_big(mm));
+        const auto [x, M] = ax::crt(c);
+        return py::make_tuple(big_to_pyint(x), big_to_pyint(M));
+      },
+      py::arg("congruences"),
+      "CRT over pairwise-coprime (residue, modulus) pairs -> (x, M) "
+      "with x in [0, M); throws when moduli are not coprime.");
+
+  // ---- ask 4: anchor-v2 ledger readout --------------------------
+  m.def("anchor2_init",
+        &ax::nn::ib::anchor2::rx::init,
+        py::arg("nprimes"), py::arg("prec_bits"),
+        "Freeze the anchor-v2 run configuration (pinned prime count "
+        "+ dyadic shadow precision) and zero the pin-4 counters.");
+  m.def(
+      "anchor2_fb_counters",
+      [] {
+        const auto& fb = ax::nn::ib::anchor2::rx::fb;
+        py::dict d;
+        d["eq_zero"] = fb.eq_zero;
+        d["floor_exact"] = fb.floor_exact;
+        d["floor_near"] = fb.floor_near;
+        d["cmp"] = fb.cmp;
+        d["recon"] = fb.recon;
+        d["cache_hit"] = fb.cache_hit;
+        return d;
+      },
+      "Pin-4 registered observables: per-class fallback counters "
+      "since the last anchor2_init.");
+  m.def(
+      "anchor2_sense",
+      [] {
+        const auto& sn = ax::nn::ib::anchor2::rx::sn;
+        py::dict d;
+        d["min_slack"] = sn.min_slack;
+        d["max_wint_bits"] = sn.max_wint_bits;
+        d["max_den_bits"] = sn.max_den_bits;
+        return d;
+      },
+      "FUNNEL-PREC sensors (min funnel slack, max straddle width "
+      "bits, max reconstructed denominator bits).");
+  m.def(
+      "anchor2_ledger",
+      [] {
+#ifdef AX_ANCHOR2_TRACE
+        const auto& lg = ax::nn::ib::anchor2::lg;
+        py::dict d;
+        d["div_dyadic"] = lg.div_dyadic;
+        d["div_nondyadic"] = lg.div_nondyadic;
+        d["div_wide"] = lg.div_wide;
+        d["dp_bits_distinct"] = lg.dp_bits_distinct;
+        d["dp_bits_all"] = lg.dp_bits_all;
+        d["max_div_bits"] = lg.max_div_bits;
+        d["distinct_sites"] = long(lg.distinct.size());
+        return d;
+#else
+        throw std::runtime_error(
+            "anchor2_ledger: LEDGER CENSUS is probe-build only — "
+            "rebuild with -DAX_ANCHOR2_TRACE (default builds are "
+            "byte-untouched by pre-reg)");
+#endif
+      },
+      "COFACTOR-WITNESS ledger census (probe builds only): divisor "
+      "site classes and D' bit-length ledgers, counter-bookable "
+      "instead of read from our CLI's printout.");
+
+  // Version handshake (relay 2026-08-11-1 rider): intbirth now
+  // version-asserts like axiom_sym. History:
+  //   1 = pre-attr surface + the 2026-08-11-1 exposure batch
+  //       (acc gemms, finalize_rdiv, sha256, rns_*, nt, anchor2_*)
+  m.attr("INTERFACE_VERSION") = 1;
 }
