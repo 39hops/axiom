@@ -87,10 +87,24 @@ target_link_libraries(axiom-qual-gate PRIVATE axiom)
 option(AXIOM_BUILD_PYTHON "Build the axiom_sym pybind11 module" OFF)
 if(AXIOM_BUILD_PYTHON)
   find_package(pybind11 CONFIG REQUIRED)
+  # Build-provenance header, regenerated every build so both modules
+  # bake the exact GIT_SHA/BUILD_TIME they were compiled from (relay
+  # 2026-08-14-1 ask 1 — dual-.so disambiguation).
+  set(AX_PROVENANCE_HDR ${CMAKE_BINARY_DIR}/generated/ax_provenance.hpp)
+  add_custom_target(ax_provenance
+    COMMAND ${CMAKE_COMMAND}
+      -DOUT=${AX_PROVENANCE_HDR}
+      -DSRC_DIR=${CMAKE_SOURCE_DIR}
+      -P ${CMAKE_SOURCE_DIR}/cmake/provenance.cmake
+    BYPRODUCTS ${AX_PROVENANCE_HDR})
   pybind11_add_module(axiom_sym bindings/axiom_sym.cpp)
   target_link_libraries(axiom_sym PRIVATE axiom)
   pybind11_add_module(intbirth bindings/intbirth.cpp)
   target_link_libraries(intbirth PRIVATE axiom)
+  foreach(mod axiom_sym intbirth)
+    add_dependencies(${mod} ax_provenance)
+    target_include_directories(${mod} PRIVATE ${CMAKE_BINARY_DIR}/generated)
+  endforeach()
 endif()
 
 option(AXIOM_BUILD_TESTS "Build tests" ON)

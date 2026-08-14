@@ -73,6 +73,11 @@ ZX farm schema, family-swapped:
 
 ## Held pending llmopt verdict (NOT in this probe)
 
+Status update (2026-08-14): verdict delivered — PASS + stay-in-Q + first
+volume batch approved (relay 2026-07-27-2). The hold below is lifted for
+volume emission; the Integral-carrier and amplitude-phase items remain
+open grammar questions. (Status refreshed per relay 2026-08-14-1.)
+
 - volume emission (chain emitter, seeds, kind mix / rare-kind dials);
 - definite-integral orthogonality moves (needs the 4-arg Integral
   carrier discipline settled first);

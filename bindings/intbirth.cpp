@@ -22,6 +22,8 @@
 #include <ax/nn/exact_anchor.hpp>
 #include <ax/nn/intbirth.hpp>
 
+#include <ax_provenance.hpp>
+
 #include <cstring>
 #include <map>
 #include <string>
@@ -124,6 +126,12 @@ PYBIND11_MODULE(intbirth, m) {
   m.doc() = "axiom integer-birth engine (composed FullBirth + the "
             "Block/AdamW/int_gemm primitives; digests engine-side, "
             "comparison house-side)";
+
+  // Build provenance (relay 2026-08-14-1 ask 1, subsumes the
+  // intbirth-version-attr rider): baked at compile time so two .so
+  // builds are distinguishable without relying on file mtime.
+  m.attr("GIT_SHA") = AX_GIT_SHA;
+  m.attr("BUILD_TIME") = AX_BUILD_TIME;
 
   // ---- primitives: int_gemm forms (exact int64; caller rounds)
   m.def("int_gemm",

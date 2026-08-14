@@ -76,3 +76,8 @@ taxed tail, never a silent partial.
 Status: surface shipped this commit with bridge tests; the 500-state
 parity run executes when llmopt pins the sample band (their sampler,
 their seeds — contamination doctrine).
+
+Status update (2026-08-14): band pinned and parity RUN 2026-07-28 by
+llmopt — 500 roots, soundness 200/200, exact-set parity FAILS with
+every divergence class named, SCOPED ADOPTION booked (their RESULTS
+L8281). Acceptance is no longer preliminary. (Relay 2026-08-14-1.)

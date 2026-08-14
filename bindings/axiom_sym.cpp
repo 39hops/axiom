@@ -10,6 +10,8 @@
     NOT_EQUIVALENT / UNDECIDED; parse failures raise ValueError. */
 #include <pybind11/pybind11.h>
 
+#include <ax_provenance.hpp>
+
 #include <ax/nn/exact.hpp>
 #include <ax/par/pool.hpp>
 #include <ax/search/inverse.hpp>
@@ -69,9 +71,13 @@ sym::expr var_of(const std::string& name) { return sym::expr::symbol(name); }
 
 PYBIND11_MODULE(axiom_sym, m) {
   m.doc() =
-      "axiom CAS bridge for llmopt: parse_sstr, diff, canonical, "
-      "equivalent, equivalent_mod_const. Verdicts are strings; UNDECIDED "
-      "means fall back to sympy, never treat as valid.";
+      "axiom CAS bridge for llmopt. Full surface is the INTERFACE "
+      "tuple (16 names: parse/diff/canonical/equivalence, verify_edge, "
+      "dead_mask/dead_reason, predecessors/successors/successors_dist, "
+      "solve/solve_batch, emit_chain, frontier_eval, gate_battery); "
+      "version-assert on INTERFACE_VERSION, provenance in GIT_SHA/"
+      "BUILD_TIME. Verdicts are strings; UNDECIDED means fall back to "
+      "sympy, never treat as valid.";
 
   py::class_<sym::expr>(m, "Expr")
       .def("__str__", &to_sstr)
@@ -473,25 +479,42 @@ PYBIND11_MODULE(axiom_sym, m) {
       "predecessors",
       [](const sym::expr& t, std::size_t max_candidates,
          long long deadline_ms, bool use_macros) {
-        ax::search::inverse_options opt;
-        opt.max_candidates = max_candidates;
-        opt.use_macros = use_macros;
-        if (deadline_ms > 0)
-          opt.deadline = std::chrono::steady_clock::now() +
-                         std::chrono::milliseconds(deadline_ms);
-        std::vector<std::pair<std::string, sym::expr>> out;
-        for (auto& pr : ax::search::predecessors(
-                 t, ax::search::default_rules(), opt))
-          out.emplace_back(pr.rule, pr.p);
+        std::vector<std::pair<std::string, sym::expr>> rows;
+        bool expired = false;
+        {
+          py::gil_scoped_release run_without_gil;
+          ax::search::inverse_options opt;
+          opt.max_candidates = max_candidates;
+          opt.use_macros = use_macros;
+          std::optional<std::chrono::steady_clock::time_point> deadline;
+          if (deadline_ms > 0) {
+            deadline = std::chrono::steady_clock::now() +
+                       std::chrono::milliseconds(deadline_ms);
+            opt.deadline = deadline;
+          }
+          for (auto& pr : ax::search::predecessors(
+                   t, ax::search::default_rules(), opt))
+            rows.emplace_back(pr.rule, pr.p);
+          // censored != fact: conservative post-check, same as
+          // successors — flags expired even if the set completed at
+          // the wall.
+          expired =
+              deadline && std::chrono::steady_clock::now() > *deadline;
+        }
+        py::dict out;
+        out["rows"] = py::cast(rows);
+        out["expired"] = expired;
         return out;
       },
       py::arg("state"), py::arg("max_candidates") = 160,
       py::arg("deadline_ms") = 0, py::arg("use_macros") = true,
-      py::call_guard<py::gil_scoped_release>(),
-      "S7 inverse-move enumeration: [(rule, predecessor)] with t in "
-      "successors(predecessor), settled by the forward engine at "
-      "verify_p=1 — every returned pair is an oracle-verified legal "
-      "edge (gate: 98% true-predecessor containment, 12.3ms median).");
+      "S7 inverse-move enumeration: {rows: [(rule, predecessor)], "
+      "expired} with t in successors(predecessor), settled by the "
+      "forward engine at verify_p=1 — every returned pair is an "
+      "oracle-verified legal edge (gate: 98% true-predecessor "
+      "containment, 12.3ms median). expired=True means the deadline_ms "
+      "wall may have censored the set; censored != fact, never a "
+      "silent partial. BREAKING at IV 6: was a bare list through IV 5.");
 
   // --------------------------- relay -9 ask 2: forward enumeration
   {
@@ -827,7 +850,14 @@ PYBIND11_MODULE(axiom_sym, m) {
   //       nodes, expired) — BREAKING; censored != fact (E4 amendment)
   //   5 = + successors, successors_dist (relay -9 ask 2: forward
   //       rule-fire enumeration + prior-weighted distribution)
-  m.attr("INTERFACE_VERSION") = 5;
+  //   6 = predecessors returns {rows, expired} instead of a bare
+  //       list — BREAKING; deadline-truncated inverse sets were a
+  //       silent partial (relay 2026-08-14-1 defect)
+  m.attr("INTERFACE_VERSION") = 6;
+  // Build provenance (relay 2026-08-14-1 ask 1): baked at compile
+  // time — the version handshake alone cannot tell two builds apart.
+  m.attr("GIT_SHA") = AX_GIT_SHA;
+  m.attr("BUILD_TIME") = AX_BUILD_TIME;
   m.attr("INTERFACE") = py::make_tuple(
       "parse_sstr", "diff", "canonical", "equivalent",
       "equivalent_mod_const", "verify_edge", "dead_mask", "dead_reason",
