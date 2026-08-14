@@ -873,7 +873,12 @@ PYBIND11_MODULE(axiom_sym, m) {
       .def("random", &ax::pyrand::python_random::random,
            "[0, 1) with 53-bit resolution (genrand_res53).")
       .def("getrandbits", &ax::pyrand::python_random::getrandbits,
-           py::arg("k"), "k random bits, k in [1, 64].")
+           py::arg("k"),
+           "k random bits, k in [1, 64] — narrower than CPython's "
+           "arbitrary k (parity envelope on record, relay "
+           "2026-08-14-4; no consumer draws wider today). Extension "
+           "recipe if ever needed: ceil(k/32) genrand words filled "
+           "LSW-first, top word truncated to k%32 bits.")
       .def("randint", &ax::pyrand::python_random::randint,
            py::arg("a"), py::arg("b"),
            "Uniform integer in [a, b], both ends inclusive.")
