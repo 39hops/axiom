@@ -14,6 +14,8 @@
 
 #include <ax/nn/exact.hpp>
 #include <ax/par/pool.hpp>
+#include <ax/pyrand/pyrand.hpp>
+#include <ax/sym/count_ops.hpp>
 #include <ax/search/inverse.hpp>
 #include <ax/search/search.hpp>
 #include <ax/sym/calc.hpp>
@@ -72,9 +74,10 @@ sym::expr var_of(const std::string& name) { return sym::expr::symbol(name); }
 PYBIND11_MODULE(axiom_sym, m) {
   m.doc() =
       "axiom CAS bridge for llmopt. Full surface is the INTERFACE "
-      "tuple (16 names: parse/diff/canonical/equivalence, verify_edge, "
+      "tuple (parse/diff/canonical/equivalence, verify_edge, "
       "dead_mask/dead_reason, predecessors/successors/successors_dist, "
-      "solve/solve_batch, emit_chain, frontier_eval, gate_battery); "
+      "solve/solve_batch, emit_chain, frontier_eval, gate_battery, "
+      "PyRand, count_ops — 18 names); "
       "version-assert on INTERFACE_VERSION, provenance in GIT_SHA/"
       "BUILD_TIME. Verdicts are strings; UNDECIDED means fall back to "
       "sympy, never treat as valid.";
@@ -836,6 +839,76 @@ PYBIND11_MODULE(axiom_sym, m) {
       "tokens: 'space-separated ids', expect?}. Returns totals + "
       "per-probe rows. GIL released for the whole battery.");
 
+  // ------------------- relay 2026-08-14-3: pyrand + count_ops asks
+  // PyRand: bit-exact CPython random.Random for llmopt's string-seed
+  // convention (random.Random(f"kind-{level}-{seed}")) — seed parity
+  // by construction, no fixture files cross the bridge.
+  py::class_<ax::pyrand::python_random>(m, "PyRand")
+      .def(py::init([](py::object seed) {
+             if (py::isinstance<py::str>(seed))
+               return ax::pyrand::python_random(
+                   seed.cast<std::string>());
+             if (py::isinstance<py::int_>(seed)) {
+               // CPython int seeding: key = abs(n) as little-endian
+               // 32-bit words, no leading zero words, [0] for 0.
+               py::int_ n = py::cast<py::int_>(
+                   py::module_::import("builtins").attr("abs")(seed));
+               std::vector<std::uint32_t> key;
+               py::int_ mask(0xffffffffull);
+               while (true) {
+                 key.push_back(
+                     n.attr("__and__")(mask).cast<std::uint32_t>());
+                 n = py::cast<py::int_>(n.attr("__rshift__")(32));
+                 if (n.equal(py::int_(0))) break;
+               }
+               return ax::pyrand::python_random(
+                   std::span<const std::uint32_t>(key));
+             }
+             throw std::invalid_argument(
+                 "PyRand seed must be str or int");
+           }),
+           py::arg("seed"),
+           "random.Random(seed) twin; seed is str (version-2 string "
+           "seeding, UTF-8 + SHA-512) or int (abs-value word key).")
+      .def("random", &ax::pyrand::python_random::random,
+           "[0, 1) with 53-bit resolution (genrand_res53).")
+      .def("getrandbits", &ax::pyrand::python_random::getrandbits,
+           py::arg("k"), "k random bits, k in [1, 64].")
+      .def("randint", &ax::pyrand::python_random::randint,
+           py::arg("a"), py::arg("b"),
+           "Uniform integer in [a, b], both ends inclusive.")
+      .def(
+          "choice",
+          [](ax::pyrand::python_random& r, py::sequence seq) {
+            const std::size_t n = seq.size();
+            if (n == 0)
+              throw std::invalid_argument(
+                  "PyRand.choice: empty sequence");
+            return seq[py::int_(r.choice_index(n))];
+          },
+          py::arg("seq"),
+          "seq[_randbelow(len(seq))] — identical stream consumption "
+          "to CPython choice.")
+      .def(
+          "shuffle",
+          [](ax::pyrand::python_random& r, py::list xs) {
+            std::vector<py::object> v;
+            v.reserve(xs.size());
+            for (auto item : xs) v.push_back(py::reinterpret_borrow<py::object>(item));
+            r.shuffle(v);
+            for (std::size_t i = 0; i < v.size(); ++i) xs[i] = v[i];
+          },
+          py::arg("xs"),
+          "In-place CPython shuffle (reversed Fisher-Yates).");
+
+  m.def(
+      "count_ops",
+      [](const sym::expr& e) { return sym::count_ops(e); },
+      py::arg("expr"), py::call_guard<py::gil_scoped_release>(),
+      "sympy-exact count_ops(visual=False) twin (sympy 1.14 worklist "
+      "semantics) — the tabula-rasa lineage's eval; cross-lab score "
+      "checks are one call, no sympy in the loop.");
+
   // -------------------------------------------- versioned interface
   // Friendly-fire doctrine: llmopt version-asserts at arm time. Bump
   // INTERFACE_VERSION on ANY breaking change to a pinned name's
@@ -850,9 +923,12 @@ PYBIND11_MODULE(axiom_sym, m) {
   //       nodes, expired) — BREAKING; censored != fact (E4 amendment)
   //   5 = + successors, successors_dist (relay -9 ask 2: forward
   //       rule-fire enumeration + prior-weighted distribution)
-  //   6 = predecessors returns {rows, expired} instead of a bare
-  //       list — BREAKING; deadline-truncated inverse sets were a
-  //       silent partial (relay 2026-08-14-1 defect)
+  //   6 = the relay 2026-08-14-1/-3 batch, bundled so llmopt re-pins
+  //       once: predecessors returns {rows, expired} instead of a
+  //       bare list (BREAKING; deadline-truncated inverse sets were
+  //       a silent partial), + GIT_SHA/BUILD_TIME provenance attrs,
+  //       + PyRand (bit-exact random.Random twin), + count_ops
+  //       (sympy-exact)
   m.attr("INTERFACE_VERSION") = 6;
   // Build provenance (relay 2026-08-14-1 ask 1): baked at compile
   // time — the version handshake alone cannot tell two builds apart.
@@ -862,5 +938,6 @@ PYBIND11_MODULE(axiom_sym, m) {
       "parse_sstr", "diff", "canonical", "equivalent",
       "equivalent_mod_const", "verify_edge", "dead_mask", "dead_reason",
       "predecessors", "successors", "successors_dist", "solve",
-      "solve_batch", "emit_chain", "frontier_eval", "gate_battery");
+      "solve_batch", "emit_chain", "frontier_eval", "gate_battery",
+      "PyRand", "count_ops");
 }

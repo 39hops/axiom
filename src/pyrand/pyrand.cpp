@@ -68,6 +68,10 @@ python_random::python_random(std::string_view seed) {
   init_by_array(key);
 }
 
+python_random::python_random(std::span<const std::uint32_t> int_key) {
+  init_by_array(int_key);
+}
+
 std::uint32_t python_random::genrand() {
   if (index_ >= static_cast<int>(kN)) {
     for (std::uint32_t i = 0; i < kN; ++i) {

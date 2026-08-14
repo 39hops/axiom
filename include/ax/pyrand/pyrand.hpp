@@ -27,6 +27,11 @@ class python_random {
   /** Equivalent to random.Random(seed) with a str seed. */
   explicit python_random(std::string_view seed);
 
+  /** Equivalent to random.Random(n) with an int seed, pre-decomposed:
+      key = abs(n) as little-endian 32-bit words with no leading zero
+      words (exactly CPython's _PyLong limb dump), [0] for n == 0. */
+  explicit python_random(std::span<const std::uint32_t> int_key);
+
   /** [0, 1) with 53-bit resolution — CPython genrand_res53. */
   double random();
   /** k random bits, k in [1, 64] (std::invalid_argument otherwise). */

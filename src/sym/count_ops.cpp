@@ -48,15 +48,18 @@ long long count_mul(const expr& e) {
       coeff = coeff * f.value();
       return;
     }
-    if (f.is_pow() && f.args()[1].is_num() &&
-        f.args()[1].value() < kZero) {
-      const rational flipped = -f.args()[1].value();
-      df.push_back(flipped == kOne ? f.args()[0]
-                                   : f.args()[0].pow(expr::num(flipped)));
+    // sympy fraction(exact=False): a Pow or exp factor whose exponent
+    // has a negative leading coefficient joins the denominator with
+    // the exponent negated (the NEG is absorbed, not counted).
+    if (f.is_pow() && coeff_isneg(f.args()[1])) {
+      const expr flipped = -f.args()[1];
+      df.push_back(flipped.is_num() && flipped.value() == kOne
+                       ? f.args()[0]
+                       : f.args()[0].pow(flipped));
       return;
     }
-    if (is_sqrt(f) || !f.is_pow()) {
-      nf.push_back(f);
+    if (f.is_fn() && f.name() == "exp" && coeff_isneg(f.args()[0])) {
+      df.push_back(expr::fn("exp", -f.args()[0]));
       return;
     }
     nf.push_back(f);
