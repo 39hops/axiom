@@ -30,6 +30,11 @@
 namespace ax::sym {
 
 struct lean_cert {
+  /** Lexical EMISSION eligibility (the fractional-pow fence passed),
+      not provability: analytically-true identities (sin^2+cos^2=1)
+      emit eligible statements that fail `by ring` over free reals —
+      the lean4 kernel is the rejector of record (relay
+      2026-08-14-6). */
   bool eligible = false;
   /** Printed lhs and rhs are byte-identical (X = X after normalization).
       Closed by rfl; degenerate for any verified-AND-distinct consumer

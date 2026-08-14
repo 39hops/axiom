@@ -941,7 +941,16 @@ PYBIND11_MODULE(axiom_sym, m) {
         "distinguishable from size-guard censoring.");
 
   py::class_<sym::lean_cert>(m, "LeanCert")
-      .def_readonly("eligible", &sym::lean_cert::eligible)
+      .def_readonly(
+          "eligible", &sym::lean_cert::eligible,
+          "LEXICAL emission eligibility ONLY (the fractional-pow "
+          "fence passed and a statement was emitted) — NOT a "
+          "provability claim. Identities true only by analytic "
+          "facts about the atoms (sin^2+cos^2=1, exp(x)*exp(-x)=1) "
+          "emit eligible statements that FAIL `by ring` over free "
+          "reals: lean4 is the designed final rejector, loudly. "
+          "Never treat eligible=True as a checked certificate "
+          "(relay 2026-08-14-6 finding).")
       .def_readonly("reflexive", &sym::lean_cert::reflexive,
                     "Printed sides byte-identical (closes by rfl); "
                     "filter before any verified-AND-distinct use.")
@@ -963,7 +972,10 @@ PYBIND11_MODULE(axiom_sym, m) {
       "Lean 4 certificate for lhs == rhs (identity in var, atoms "
       "universally quantified). Takes RAW sstr strings — the "
       "fractional-pow eligibility fence runs lexically before "
-      "parsing, so pass the original text, not a reprint.");
+      "parsing, so pass the original text, not a reprint. The "
+      "certificate is UNCHECKED: eligible means emitted, and the "
+      "lean4 kernel is the rejector of record (see LeanCert."
+      "eligible).");
   m.def(
       "sidecar_line",
       [](const std::string& id, const sym::lean_cert& c) {
