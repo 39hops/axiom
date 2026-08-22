@@ -4,9 +4,17 @@ Opened under AX-MATHWORLD-REPLICA-DESK-0 (relay 2026-08-22-0, llmopt
 commit daf0fb63). Counterpart evidence: llmopt OBSERVATION
 MATH-CYBER-0-RUNG0 (commit 0a0a05f8) and AMENDMENT
 MATH-CYBER-0-RUNG0-SCOPE (commit 1e04ed9f); frozen receipts
-`logs/mathworld0/{active,replay,coldreplay}.jsonl` +
-verdicts, sha-locked in llmopt `docs/receipts.lock.json`. This spec is
-the schema; no corpus exists yet (schema first, corpus second).
+`logs/mathworld0/{active,replay,coldreplay}.jsonl` + verdicts,
+sha-locked in llmopt `docs/receipts.lock.json`. This spec is the
+schema; no corpus exists yet (schema first, corpus second).
+
+AMENDED 2026-08-22 (scope correction, outside review of the first
+booking — see relay 2026-08-22-2): row classes frozen, `locus` renamed
+`rule_target` with corrected semantics, dedup/provenance rule made
+explicit, solved-predicate mismatch booked, certified-subset ladder
+N0-N4 frozen, binding field added, sstr claim narrowed to
+fixture-gated + per-payload round-trip check, Tier-B fenced to
+diagnostic-only, missing structured-action primitive booked.
 
 ## Purpose
 
@@ -30,133 +38,205 @@ semantic payload.
   (structural proof only — `canonical(a-b,x)` literally zero),
   NOT_EQUIVALENT fails, UNDECIDED fails-closed and is counted.
   Identical to the `verify_edge` doctrine (`src/search/verify.cpp:146`).
-- No row is silently dropped. Every exclusion (parse failure, Limit
-  carrier, wall_cap marker, heuristic-rule coverage gap) is counted and
-  named in the parity verdict.
+- Replica-v0 "same transition relation" PASS is Tier-A only. Tier B is
+  diagnostic and never upgrades a Tier-A parity failure (see the tier
+  section below).
+- No row is silently dropped. Every exclusion (parse failure,
+  round-trip failure, Limit carrier, wall_cap marker, support-manifest
+  gap) is counted by cause at a frozen ladder stage (N0-N4 below).
 - Wall time is a platform safety event, not mathematics: `wall_cap`
   rows and `transition_wall_ms` are excluded from parity (AMENDMENT
   (1): between-decision cap, one-decision overshoot possible).
 - The python driver and receipts are frozen evidence — cited, never
   regenerated or edited from this side.
 
+## Row classes (frozen)
+
+Three classes, fixed before any corpus exists:
+
+- **Decision rows** — a nonempty legal set was enumerated and an action
+  chosen: `outcome ∈ {ongoing, solved, budget_exhausted}`. `solved`
+  here is the final CHOSEN decision row (the chosen child is solved);
+  `budget_exhausted` is the 12th decision row whose child is unsolved.
+  Decision rows carry the full payload: legal set, chosen action,
+  after-state.
+- **Dead-end marker** — enumeration ran and returned the empty set:
+  `outcome = dead_end`, real (empty-list) action-set hash, `n_legal=0`,
+  no chosen action.
+- **Safety / boundary markers** — `wall_cap` (platform event, excluded
+  from parity) and the generic pre-solved marker (a root or resumed
+  state already solved before any decision: `n_legal=0`, null action
+  fields, distinct from decision-row `solved`). Marker classes are kept
+  distinct in the corpus and in every parity count; a decision row is
+  never reclassified as a marker or vice versa.
+
 ## STATE interchange (Q1)
 
 A world state's semantic payload is the **sympy `sstr` text of the full
-expression**, exactly the surface already certified cross-backend by
-the oracle parity work (`docs/specs/2026-07-18-llmopt-oracle.md`
-grammar; `to_sstr` byte-identical to sympy 1.14 over the fixture zoo,
-`tests/sym/fixtures/sstr_fixture.tsv`). Not srepr: srepr is the
-backend-local identity the amendment fences off.
+expression**. This surface is FIXTURE-GATED, not universally certified:
+axiom's parser grammar is booked in
+`docs/specs/2026-07-18-llmopt-oracle.md` and `to_sstr` is byte-identical
+to sympy 1.14 over the existing fixture zoo
+(`tests/sym/fixtures/sstr_fixture.tsv`) — a protocol proven on a
+measured set, extended here to new expression territory it has not been
+gated on. Corpus admission therefore measures, per payload (every
+state, rule_target, and child independently):
 
-State bookkeeping (`plies`, `history`) is trajectory metadata, not
+1. `parse(payload)` succeeds;
+2. `to_sstr(parse(payload)) == payload` byte-equal.
+
+A round-trip failure with a successful parse is a canonicalization
+divergence; it is counted in its own column, never pooled with parse
+failures, and excludes the payload from Tier-A eligibility (a state
+axiom rewrites on read cannot anchor exact structural parity).
+
+Not srepr: srepr is the backend-local identity AMENDMENT (2) fences
+off. State bookkeeping (`plies`, `history`) is trajectory metadata, not
 state identity, and is carried by row position, not by the payload.
 
-**Tier-A equality** (the default): parse both payloads with
-`ax::sym::parse`, compare with `expr::same()` — structural equality of
-hash-consed nodes after axiom's construction canonicalization. Applied
-uniformly to both sides of every comparison, this is a deterministic
-equivalence-respecting quotient. Disclosed hazard: axiom's
-construction canonicalization is stronger than sympy's auto-eval in
-places and could merge two sympy-distinct states; if that ever
-collapses a legal-action set's cardinality, the mismatch is REPORTED
-(expected incidence ~0; measured, not assumed, once the corpus lands).
+**Tier-A equality**: parse both payloads with `ax::sym::parse`, compare
+with `expr::same()` — structural equality of hash-consed nodes after
+axiom's construction canonicalization. Applied uniformly to both sides
+of every comparison. Disclosed hazard: axiom's construction
+canonicalization is stronger than sympy auto-eval in places and could
+merge two sympy-distinct states; the round-trip check above catches
+this per payload, and any resulting cardinality collapse is REPORTED
+(measured, not assumed, once the corpus lands).
 
 Carriers `Integral`/`Derivative`/`Subs` already parse and print
 (`src/sym/parse.cpp:23-25`, `src/sym/print_sstr.cpp:551-556`). `Limit`
 has no axiom node; see Coverage below.
 
-## ACTION identity (Q2)
+## ACTION record (Q2)
 
 Measured fact (OBSERVATION, fix commit b686bcdd): rule/action names are
-NON-UNIQUE within a legal set — one rule can fire at multiple loci.
-Also a world-semantics fact: a locus in MATHWORLD is a **subterm
-value**, not a position — `xreplace` rewrites every occurrence of the
-node at once, and the atoms-set enumeration collapses duplicates.
+NON-UNIQUE within a legal set — one rule can fire at multiple targets.
 
-Interchange action identity is therefore the triple
+The interchange action record is
 
-    (rule, locus, child)
+    (rule, rule_target, child)
 
 - `rule`: the bare rule name string (`i_usub`, `d_sum`, `expand`, ...).
-  Algebra moves have no locus; their `locus` field is null.
-- `locus`: sstr text of the rewritten subterm (the carrier node or the
-  whole expression for algebra moves).
+- `rule_target`: sstr text of the EXACT OBJECT PASSED TO THE PRIMITIVE
+  RULE. This is not always a literal subterm of the state: llmopt's
+  multi-limit Integral peeling hands the rule a synthetic
+  `Integral(function, innermost_limit)` while `xreplace` replaces the
+  outer multi-limit node. `rule_target` records what the rule saw, and
+  makes no claim about which node(s) of the state were textually
+  replaced. Algebra moves (whole-expression transforms) carry
+  `rule_target = null`.
 - `child`: sstr text of the complete resulting state.
 
-`child` is what disambiguates the measured collisions — it plays the
-role python's `name#child_hash` plays backend-locally, but as a
-mathematical object rather than a hash. No positional path encoding: a
-path would over-specify (world semantics is value-based) and would leak
-each backend's tree layout.
+**Transition identity v provenance (frozen decision).** The python
+enumerator deduplicates by CHILD key before exposure (`seen` in
+derivation.py): when several `(rule, rule_target)` proposals produce
+the same child, only one survives and its label depends on enumeration
+precedence. Therefore:
+
+- The SEMANTIC identity of a legal action is its `child` (as a
+  mathematical state). Set parity is keyed on children.
+- `(rule, rule_target)` is the PROVENANCE of the exported surviving
+  representative under llmopt's enumeration precedence. It is carried,
+  compared, and reported — a child-matched action whose replica
+  provenance label differs is counted `provenance_mismatch`, a distinct
+  column that is part of the full-parity bar for a row but is never
+  conflated with a set-membership failure. The replica either
+  reproduces the representative (by matching enumeration precedence) or
+  eats the `provenance_mismatch` count; it never silently relabels.
+- Frozen-script replay resolves the chosen action by child identity
+  (exactly what `name#child_hash` does backend-locally — the hash part
+  is the discriminator; the name part is provenance).
 
 ## Legal-action SET (Q3) and ordering (Q4)
 
 The complete legal-action set for a state is an **unordered set** of
-action triples. `n_legal` is its cardinality. Set semantics is
+action records, already child-deduplicated (both sides dedup by child
+before exposure; the python side measured, the replica by
+construction). `n_legal` is its cardinality. Set semantics is
 normative; file order is not. The exporter MAY write actions sorted by
 (rule, child sstr) for byte-stable files, and that ordering is declared
 a serialization convenience with no mathematical content — exactly as
 python's sort-by-(name, child key) is a backend-local stability device.
-Parity compares sets by bijection, never by index.
+Parity compares sets by bijection on children, never by index.
 
-Deterministic ordering appears in exactly one semantic place in rung 0:
-the greedy policy's tie-break. That is POLICY, not world contract, and
-replica v0 replays chosen actions from the frozen script rather than
-re-running a policy, so no ordering crosses the interchange at all.
+Deterministic ordering appears in two semantic places in rung 0, both
+outside the interchange: the greedy policy's tie-break (POLICY, not
+world contract; replica v0 replays the frozen script, no policy runs)
+and the dedup-precedence that selects provenance representatives
+(handled above, explicitly).
 
 ## PARITY RELATION (Q5)
 
 Over a decision row: (before-state B, legal-action set L, chosen
-transition c, after-state A, outcome flag o). A row PASSES parity iff:
+transition c, after-state A, outcome o). A row PASSES Tier-A parity
+iff:
 
-1. B and A parse (admission gate; failures counted, row excluded from
-   the certified subset).
-2. Chain structure: A of row k is tier-A equal to B of row k+1 within
+1. B and A pass admission (parse + round-trip; failures counted, row
+   leaves the ladder at N2).
+2. Chain structure: A of row k is Tier-A equal to B of row k+1 within
    the episode (llmopt measured 0 chain breaks; we re-check, not
    inherit).
-3. Set parity: a bijection exists between the fixture's L and the
-   replica's enumerated set, where two actions match iff rule strings
-   are equal AND loci are tier-A equal AND children are tier-A equal.
-   Cardinality mismatch or any unmatched element fails the row.
-4. c is an element of L (both sides) and c's child is tier-A equal
-   to A.
-5. Terminal semantics: `solved` iff the state contains no
-   Integral/Derivative/(Limit) carrier — both sides must agree;
-   `dead_end` iff L is empty — both sides must agree;
-   `budget_exhausted`/`ongoing` follow from row position and the
-   12-decision budget, which is part of the contract and re-checked.
-6. `wall_cap` rows and all wall-time fields: excluded, counted.
+3. Set parity: a bijection on children exists between the fixture's L
+   and the replica's enumerated set — every fixture child Tier-A
+   matched by exactly one replica child and vice versa. Cardinality
+   mismatch or any unmatched child fails the row.
+4. Provenance: matched actions' `(rule, rule_target)` labels agree with
+   the exported representatives; disagreements are counted
+   `provenance_mismatch` and fail FULL parity for the row while being
+   reported separately from set failures.
+5. c's child is an element of L (both sides) and Tier-A equal to A.
+6. Terminal semantics per the frozen row classes: decision-row
+   `solved`/`budget_exhausted`/`ongoing` and the dead-end marker must
+   agree; the solved predicate is the ADAPTER predicate below, not
+   axiom-native `is_solved`.
+7. `wall_cap` rows, pre-solved markers' timing fields, and all
+   wall-time fields: excluded, counted.
 
-## Exact-structural v oracle equivalence (Q6, Q7)
+**Solved-predicate adapter (booked mismatch).** llmopt:
+`UNSOLVED = (Derivative, Integral, Limit)`. Axiom-native `is_solved`
+additionally treats `Subs` as unsolved. This is a real semantic
+mismatch. Replica v0 uses a WORLD ADAPTER predicate frozen to the
+llmopt semantics (`Subs`-bearing states count as solved iff free of
+Derivative/Integral/Limit); axiom-native search is NOT silently
+changed. The corpus measures whether any terminal state actually
+carries a `Subs` node — if none does, the mismatch is booked as
+latent, cost zero on this corpus.
 
-Two distinct comparison regimes, never blurred:
+## Tier A v Tier B (Q6, Q7)
 
-- **Fixture-transport parity (tier A only).** When both sides of a
-  comparison are transported payloads or replica-replayed states along
-  the frozen script, equality is exact structural (`expr::same`). The
-  oracle has NO role here: the claim under test is "same transition
-  relation", and softening state identity would quietly weaken it.
-- **Rule-behavior certification (tier B permitted, fenced).** When the
-  replica fires its own rule implementation and produces a child
-  structurally different from the fixture child, the equivalence oracle
-  MAY certify mathematical equivalence (EQUIVALENT is a structural
-  proof, so this stays sound). Such matches are counted in a separate
-  `equiv_matched` column, never pooled with structural matches, and a
-  row certified only via tier B is booked as such. NOT_EQUIVALENT is a
-  hard fail. UNDECIDED is never a pass (sound-or-undecided law); it
-  fails the match and is counted.
+- **Tier A — the parity bar.** Exact structural equality
+  (`expr::same`) on transported/replayed payloads. Replica-v0 "same
+  transition relation" PASS is Tier-A only.
+- **Tier B — diagnostics, fenced.** When the replica fires its own
+  rule implementation and produces a child structurally different from
+  the fixture child, the equivalence oracle MAY certify mathematical
+  equivalence as a RULE-BEHAVIOR COMPATIBILITY diagnostic: EQUIVALENT
+  (structural proof) records `equiv_matched`; for integral-rule
+  diagnostics the rule's own modulo-constant semantics applies where
+  appropriate (`equivalent_mod_const`, diff-only). Tier B NEVER
+  upgrades a Tier-A failure to a pass; a row is not "partially passed"
+  by Tier B — it failed Tier A and carries a diagnostic annotation.
+  NOT_EQUIVALENT is a hard diagnostic fail. UNDECIDED is never a pass
+  and is counted.
 
 ## Primitive grain (Q8)
 
-The world's grain is the primitive `rule@locus` step. The replica MUST
+The world's grain is the primitive rule step. The replica MUST
 enumerate and fire primitive rules; it MUST NOT substitute
 `ax::sym::integrate()` or the Risch machinery as a mega-action, even
-where that would solve the episode in one move. Those solvers may be
-used only inside oracle checks (they already aren't: `equivalent_mod_const`
-is diff-only). Axiom's native rule tables (`src/search/rules.cpp:439+`)
-are already at this grain and share most names with llmopt's rule set —
-and NAME EQUALITY PROVES NOTHING: every rule is certified behaviorally
-against fixture rows, per rule, never by name.
+where that would solve the episode in one move. Axiom's native rule
+tables (`src/search/rules.cpp:439+`) are already at this grain and
+share most names with llmopt's rule set — and NAME EQUALITY PROVES
+NOTHING: every rule is certified behaviorally against fixture rows, per
+rule, never by name.
+
+**Booked missing primitive:** axiom's `successors()` exposes only
+`(bare_rule_name, child)` — the rule_target is consumed internally and
+lost. Parity over `(rule, rule_target, child)` needs a structured
+action record from the enumerator: either an extended successor surface
+or a replica-specific instrumented enumerator that preserves target
+metadata. This is real missing infrastructure, listed alongside the
+parity harness.
 
 ## Fixture corpus (Q9) — schema now, corpus second
 
@@ -164,69 +244,89 @@ The frozen receipts are hash-only, so the corpus requires a house-side
 exporter (this seat writes nothing in llmopt): a cold-process replay of
 the frozen scripts — same shape as `scratch/mathworld0_coldreplay.py` —
 that emits, per causal row, the semantic payloads AND the backend-local
-hashes. Binding check: exported `state_before_hash`,
-`legal_action_set_hash`, `chosen_action`, `state_after_hash` must be
-byte-equal to the frozen `active.jsonl` row. That binds corpus to
-evidence with zero srepr emulation on this side.
+binding fields. Binding check: exported `state_before_hash`,
+`legal_action_set_hash`, `chosen_action_backend_local` (the frozen raw
+`chosen_action` string, verbatim), and `state_after_hash` must be
+byte-equal to the frozen `active.jsonl` row's fields. That binds corpus
+to evidence with zero srepr emulation on this side.
 
 Serialization: two flat JSONL files, so the existing tiny codec
 (`include/ax/sym/jsonl.hpp`, flat string maps) carries them unchanged:
 
-`states.jsonl` — one row per decision row:
+`states.jsonl` — one row per receipt row:
 
-    {"episode_id","step_id","state_before","state_before_hash",
-     "n_legal","chosen_rule","chosen_locus","chosen_child_hash",
-     "state_after","state_after_hash","outcome",
-     "legal_action_set_hash"}
+    {"episode_id","step_id","row_class","state_before",
+     "state_before_hash","n_legal","chosen_rule","chosen_rule_target",
+     "chosen_child_hash","chosen_action_backend_local","state_after",
+     "state_after_hash","outcome","legal_action_set_hash"}
 
 `actions.jsonl` — one row per legal action:
 
-    {"episode_id","step_id","idx","rule","locus","child","child_hash"}
+    {"episode_id","step_id","idx","rule","rule_target","child",
+     "child_hash"}
 
-`idx` is the exporter's stability index (non-semantic). All expression
-fields are sstr text. Terminal marker rows (`solved` emitted with
-`n_legal=0`, `wall_cap`) keep their receipt shape with null action
-fields.
+`row_class ∈ {decision, dead_end_marker, presolved_marker,
+wall_cap_marker}` per the frozen classes. `idx` is the exporter's
+stability index (non-semantic). All expression fields are sstr text;
+`rule_target` null for algebra moves; marker rows carry null action
+fields (dead-end markers keep their real empty-set hash).
 
-**Certified subset**: a corpus row enters the certified subset iff every
-payload field parses in axiom and its hash binding holds. Exclusions
-counted by cause. Expected exclusion causes, booked up front:
+## Certified-subset ladder (frozen before corpus inspection)
 
-- Functions outside the parser zoo (heurisch children can carry `erf`
-  etc.; sinh/cosh; anything trigsimp invents).
-- `Limit` carriers (no axiom node; rung-0 roots are all Integrals, so
-  the corpus is expected Limit-free — asserted, not assumed).
+Denominators are frozen NOW, before any corpus exists, so no stage can
+be gamed after the numbers arrive:
+
+- **N0** — all 101 causal receipt rows (the frozen evidence, wall_cap
+  row already excluded by the llmopt booking).
+- **N1** — evidence-bound: exported rows whose four binding fields are
+  byte-equal to their frozen receipt row.
+- **N2** — transport-admitted: N1 rows where every payload (states,
+  rule_targets, children, full legal set) passes parse + round-trip.
+- **N3** — native-coverage-eligible: N2 rows whose legal set draws only
+  on rules in the SUPPORT MANIFEST — the explicit list of rules the
+  native replica implements, frozen and booked BEFORE the corpus is
+  inspected. Bridge-served actions (`i_heurisch`, external algebra
+  moves via `external_slots`) form a separate COMPATIBILITY bucket,
+  reported on their own line and never pooled with independent-native
+  parity.
+- **N4** — Tier-A exact parity passed (full relation above, provenance
+  included).
+
+Always reported: **N3/N2** (native coverage of admitted evidence),
+**N4/N3** (parity on eligible rows), and **N4/N0** (end-to-end honest
+ratio). Every N(k)→N(k+1) drop is itemized by cause.
 
 ## Replica v0 v independent transport (fence)
 
 - **REPLICA BACKEND v0**: same mathematical transition relation on the
-  certified fixture subset — the parity relation above, target 100% of
-  certified rows, every shortfall itemized.
+  certified subset — target N4 = N3, every shortfall itemized.
 - **INDEPENDENT WORLD TRANSPORT (later, separate booking)**: an
   axiom-native legal-action basis that may intentionally differ (native
   rule tranches, no heurisch, own algebra moves). Judged on outcomes
   and soundness, never on set parity. Nothing in this spec constrains
   it except the sound-or-undecided law.
 
-Known set-parity risks for v0, stated now: llmopt's live enumerator
-includes `i_heurisch` (sympy-heuristic; axiom's design already fences
-it to the external bridge slot, `include/ax/search/search.hpp:61-67`)
-and algebra moves `factor/together/trigsimp/powsimp/euler` that axiom
-does not currently implement (axiom has `cancel/expand/subs_eval`).
-Whether these ever contribute elements to the measured legal sets is
-unknowable from hashes — the corpus will measure it. If they do,
-full-set parity on those rows is achievable only by implementing exact
-counterparts (feasible for factor/together/powsimp; NOT credible for
-trigsimp/heurisch, which are sympy-heuristic) or by bridge; rows beyond
-reach stay outside the certified subset, counted, never papered over.
+Known coverage risks, stated now: llmopt's live enumerator includes
+`i_heurisch` (sympy-heuristic; bridge bucket by design,
+`include/ax/search/search.hpp:61-67`) and algebra moves
+`factor/together/trigsimp/powsimp/euler` that axiom does not currently
+implement (axiom has `cancel/expand/subs_eval`). These appear in LEGAL
+SETS even when never chosen, so they bear on N3, not just chosen-
+transition parity. Whether they contribute elements to the measured
+sets is unknowable from hashes — the corpus will measure it. Exact
+native counterparts are credible for factor/together/powsimp; NOT
+credible for trigsimp/heurisch (sympy-heuristic) — those stay bridge
+bucket or outside N3, counted, never papered over. The support manifest
+freezes these choices before inspection.
 
 ## Out of scope (this phase)
 
 - Any learner, controller, or policy re-implementation.
 - Proposal-mode worlds (banked, unbuilt on the llmopt side).
 - Limit-world rules (`l_direct`, `l_factor_cancel`, `l_hopital`) and a
-  Limit carrier node.
+  Limit carrier node (rung-0 corpus expected Limit-free — asserted at
+  admission, not assumed).
 - A hard per-episode wall deadline (deferred contract revision,
   llmopt-side).
-- Corpus generation itself (house-side exporter; see relay
-  2026-08-22-1 handoff ask).
+- Corpus generation itself (house-side exporter; ask HELD until this
+  amended spec is frozen — see relay 2026-08-22-2).
