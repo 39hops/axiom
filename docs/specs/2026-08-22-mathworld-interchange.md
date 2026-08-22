@@ -143,9 +143,14 @@ precedence. Therefore:
   conflated with a set-membership failure. The replica either
   reproduces the representative (by matching enumeration precedence) or
   eats the `provenance_mismatch` count; it never silently relabels.
-- Frozen-script replay resolves the chosen action by child identity
-  (exactly what `name#child_hash` does backend-locally — the hash part
-  is the discriminator; the name part is provenance).
+- Replay identities, kept distinct: SEMANTIC transition identity is
+  the child. Python's backend-local replay identity is the FULL pair
+  `(provenance label, child_hash)` — `mathworld0.py` matches the whole
+  `name#child_hash` string, not the child alone. The replica's
+  frozen-script replay resolves the chosen transition by child
+  (Tier-A), and any provenance-label disagreement on it is a
+  `provenance_mismatch` FULL-parity failure as above — never a claim
+  that python replays "by child identity".
 
 ## Legal-action SET (Q3) and ordering (Q4)
 
@@ -211,9 +216,13 @@ latent, cost zero on this corpus.
   rule implementation and produces a child structurally different from
   the fixture child, the equivalence oracle MAY certify mathematical
   equivalence as a RULE-BEHAVIOR COMPATIBILITY diagnostic: EQUIVALENT
-  (structural proof) records `equiv_matched`; for integral-rule
-  diagnostics the rule's own modulo-constant semantics applies where
-  appropriate (`equivalent_mod_const`, diff-only). Tier B NEVER
+  (structural proof) records `equiv_matched`. For structurally
+  different children under an integral parent, the diagnostic relation
+  follows the world/`verify_edge` semantics: the two children's
+  difference must be CONSTANT in the relevant free symbols, established
+  by differentiation plus the sound oracle (`equivalent_mod_const` is
+  an antiderivative-check API, candidate-v-integrand — it is NOT a
+  generic child-v-child comparator and is not used as one). Tier B NEVER
   upgrades a Tier-A failure to a pass; a row is not "partially passed"
   by Tier B — it failed Tier A and carries a diagnostic annotation.
   NOT_EQUIVALENT is a hard diagnostic fail. UNDECIDED is never a pass
@@ -313,11 +322,11 @@ Known coverage risks, stated now: llmopt's live enumerator includes
 implement (axiom has `cancel/expand/subs_eval`). These appear in LEGAL
 SETS even when never chosen, so they bear on N3, not just chosen-
 transition parity. Whether they contribute elements to the measured
-sets is unknowable from hashes — the corpus will measure it. Exact
-native counterparts are credible for factor/together/powsimp; NOT
-credible for trigsimp/heurisch (sympy-heuristic) — those stay bridge
-bucket or outside N3, counted, never papered over. The support manifest
-freezes these choices before inspection.
+sets is unknowable from hashes — the corpus will measure it. Which
+rules are native, committed, bridge, or out of scope is FROZEN in
+`docs/specs/2026-08-22-mathworld-replica-v0-support-manifest.md`
+(AX-MATHWORLD-REPLICA-V0-SUPPORT-MANIFEST), booked before any corpus
+inspection; N3 eligibility uses its P∪C set.
 
 ## Out of scope (this phase)
 
