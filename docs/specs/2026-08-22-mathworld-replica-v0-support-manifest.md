@@ -98,6 +98,62 @@ live rung-0 world (`use_macros=False`) and are deliberately not manifest
 entries; if a corpus row somehow draws on them, that is an evidence
 surprise reported at N1/N2, not a manifest matter.
 
+## C-rule implementation contract (pre-corpus addendum, 2026-08-22)
+
+Appended before any corpus inspection (no corpus exists on either side
+at booking time); anti-overfit freeze for the three C entries. Binding
+doctrine, all three rules:
+
+- Implementation is GENERIC and INDEPENDENT: derived from mathematical
+  definitions and already-public source/API semantics — never from the
+  exported fixture examples.
+- No corpus-specific case tables, pattern patches, or
+  fixture-conditioned rewrite rules, ever.
+- C rows remain N3-eligible regardless of implementation success (the
+  standing rule, restated here where it binds).
+- A mathematically valid but structurally different native result
+  still FAILS Tier A; it may receive Tier-B diagnostic annotation
+  only, never an upgrade.
+- Python reference actions are pinned as `sp.factor(expr)`,
+  `sp.together(expr)`, `sp.powsimp(expr)` — library-default calls
+  under the frozen llmopt/SymPy environment (interpreter and package
+  set recorded in the receipts' `start_provenance` block). Reference
+  pins semantics of the OPERATION, not internal-algorithm mimicry.
+
+Per-rule frozen semantics and domain:
+
+- **factor** — reference `sp.factor(expr)`, defaults. Operation:
+  factorization of polynomial (sub)structure over the rationals;
+  non-polynomial parts carried opaquely as generators. Domain: the
+  rational/polynomial fragment; a native result must be a product form
+  mathematically equal to the input.
+- **together** — reference `sp.together(expr)`, defaults (`deep=False`
+  is the library default; top-level rational combination). Operation:
+  combine a sum of quotients over a common denominator WITHOUT
+  cancellation of the resulting fraction (cancellation is `cancel`'s
+  job, a separate move). Domain: rational combination in commutative
+  terms; mathematically equal output required.
+- **powsimp** — reference `sp.powsimp(expr)`, library defaults spelled
+  out so the operation cannot be redefined after corpus inspection:
+  `deep=False, combine='all', force=False, measure=count_ops`.
+  Operation: combine powers by same base (`x**a * x**b -> x**(a+b)`)
+  and by same exponent (`x**a * y**a -> (x*y)**a`), applying a
+  combination ONLY where it is valid under the symbols' assumptions
+  without forcing — and the frozen world builds all symbols as plain
+  `sp.Symbol` (no positivity/integrality assumptions; `X =
+  sp.Symbol("x")` in the driver), so only assumption-free-valid
+  combinations occur (base-combining generally; exponent-combining
+  where exponents/bases license it, e.g. integer exponents).
+  `combine='all'` and non-deep application per default; result must be
+  mathematically equal to input.
+
+## Ladder charging clarification
+
+An excluded row is charged to the FIRST stage it fails, once: e.g. an
+unparseable Limit payload dies at N2 (transport) and is NOT counted
+again as an X-rule exclusion at N3. Stage counts are disjoint by
+construction; N4/N0 remains the end-to-end ratio over everything.
+
 ## Capability notes (NOT rule entries)
 
 - **Limit carrier**: no `Limit` node exists in ax::sym (expr kinds and
