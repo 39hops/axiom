@@ -13,11 +13,12 @@
 
 namespace ax::search {
 
-namespace {
+namespace detail {
 
 /** Replace every occurrence of target (a subtree) with repl, rebuilding
     through the canonicalizing factories (our trees are canonical, so the
-    rebuild is identity away from the replacement site). */
+    rebuild is identity away from the replacement site). Shared with the
+    structured ActionProgram layer (action.cpp) via search_detail.hpp. */
 expr replace_node(const expr& e, const expr& target, const expr& repl) {
   if (e.same(target)) return repl;
   switch (e.k()) {
@@ -64,6 +65,12 @@ expr replace_node(const expr& e, const expr& target, const expr& repl) {
   }
   return e;
 }
+
+}  // namespace detail
+
+namespace {
+
+using detail::replace_node;
 
 void collect_atoms(const expr& e, const std::string& name,
                    std::vector<expr>& out) {

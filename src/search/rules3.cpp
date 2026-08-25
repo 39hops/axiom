@@ -1,5 +1,6 @@
 #include <ax/search/search.hpp>
 
+#include <ax/search/action.hpp>
 #include <ax/sym/calc.hpp>
 #include <ax/sym/count_ops.hpp>
 #include <ax/sym/expand.hpp>
@@ -218,7 +219,19 @@ std::vector<expr> i_unprod(const expr& node) {
     collect_fns(c, {"sin", "cos", "exp", "log", "Integral"}, fns);
     return !fns.empty();
   };
+  // structured ActionProgram attribution (action.hpp): term_index =
+  // ordinal of the additive term attacked, stored order (S3 law).
+  // Pushes are no-ops unless the structured layer armed the trace.
+  long long cur_term = -1;
+  const auto emit_traced = [&](const expr& A) -> bool {
+    const std::size_t before = out.size();
+    const bool full = emit(A);
+    if (out.size() > before)
+      action_trace_push(param_kind::term_index, cur_term);
+    return full;
+  };
   for (const expr& t : terms_of(f)) {
+    ++cur_term;
     std::vector<expr> fns;
     collect_fns(t, {"sin", "cos", "exp"}, fns);
     // guess family 1: t = cof * u' * h(u) -> A = cof * H(u)
@@ -230,7 +243,7 @@ std::vector<expr> i_unprod(const expr& node) {
       if (bad_cof(cof)) continue;
       const auto H = table(fn.name(), v);
       if (!H) continue;
-      if (emit(cof * *H)) return out;
+      if (emit_traced(cof * *H)) return out;
     }
     // guess family 2: t = cof * h(u) is the f'*H half -> A = (∫cof)*h(u).
     // log atoms participate here (L7 gap: the log(cos(u)) family — e.g.
@@ -263,7 +276,7 @@ std::vector<expr> i_unprod(const expr& node) {
         collect_fns(*F, {"log"}, logs);
         if (logs.empty()) continue;
       }
-      if (emit(*F * fn)) return out;
+      if (emit_traced(*F * fn)) return out;
     }
   }
   return out;

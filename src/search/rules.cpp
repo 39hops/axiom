@@ -1,5 +1,6 @@
 #include <ax/search/search.hpp>
 
+#include <ax/search/action.hpp>
 #include <ax/sym/calc.hpp>
 #include <ax/sym/expand.hpp>
 #include <ax/sym/oracle.hpp>
@@ -411,8 +412,16 @@ std::vector<expr> i_parts(const expr& node) {
     const expr v = expr::integral(dv, x);
     out.push_back(uu * v - expr::integral(v * du, x));
   };
-  for (std::size_t i = 0; i < args.size(); ++i)
+  // structured ActionProgram attribution (action.hpp): the eligible-u
+  // ordinal is the number of prior single-factor emissions — the loop
+  // emits exactly once per eligible (du != 0) factor in stored order.
+  // Pushes are no-ops unless the structured layer armed the trace.
+  long long elig = 0;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const std::size_t before = out.size();
     emit_parts(args[i], mul_except(args, i));
+    if (out.size() > before) action_trace_push(param_kind::u_choice, elig++);
+  }
   // pair-u branches (E4 log-constant audit): u = x*log(x) style
   // composites are never single factors; bounded to x-dependent pairs
   // (measured: 4*I(log(x)*sin(3x)) + 4*I(3x*log(x)*cos(3x)) + ... only
@@ -425,7 +434,11 @@ std::vector<expr> i_parts(const expr& node) {
         expr rest = expr::num(1);
         for (std::size_t m = 0; m < args.size(); ++m)
           if (m != i && m != j) rest = rest * args[m];
+        const std::size_t before = out.size();
         emit_parts(args[i] * args[j], rest);
+        if (out.size() > before)  // fenced axiom extension (u_pair)
+          action_trace_push(param_kind::u_pair, static_cast<long long>(i),
+                            static_cast<long long>(j));
       }
   }
   return out;

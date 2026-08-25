@@ -16,6 +16,7 @@
 #include <ax/par/pool.hpp>
 #include <ax/pyrand/pyrand.hpp>
 #include <ax/sym/count_ops.hpp>
+#include <ax/search/action.hpp>
 #include <ax/search/inverse.hpp>
 #include <ax/search/search.hpp>
 #include <ax/sym/calc.hpp>
@@ -609,6 +610,59 @@ PYBIND11_MODULE(axiom_sym, m) {
         "house proposer convention (0.01*unigram + bigram[prev][rule]; "
         "unseen rule = 0.5*median unigram). Same verify_edge "
         "certification and censoring semantics as successors().");
+
+    m.def(
+        "structured_successors",
+        [](const sym::expr& state_e, bool use_macros,
+           long long deadline_ms) {
+          namespace se = ax::search;
+          std::vector<se::action_record> recs;
+          bool expired = false;
+          {
+            py::gil_scoped_release run_without_gil;
+            se::successor_options sopt;
+            sopt.use_macros = use_macros;
+            std::optional<std::chrono::steady_clock::time_point> deadline;
+            if (deadline_ms > 0) {
+              deadline = std::chrono::steady_clock::now() +
+                         std::chrono::milliseconds(deadline_ms);
+              sopt.deadline = deadline;
+            }
+            recs = se::structured_successors(se::state{state_e},
+                                             se::default_rules(), sopt);
+            expired = deadline &&
+                      std::chrono::steady_clock::now() > *deadline;
+          }
+          py::list rows;
+          for (const auto& rec : recs) {
+            py::dict row;
+            row["rule"] = rec.program.rule;
+            row["site_kind"] = std::string(se::to_string(rec.program.kind));
+            row["site_ordinal"] = rec.program.site_ordinal;
+            row["param_kind"] = std::string(se::to_string(rec.program.pk));
+            row["param_index"] = rec.program.param_index;
+            row["param_index2"] = rec.program.param_index2;
+            row["child"] = py::cast(rec.child.e);
+            rows.append(std::move(row));
+          }
+          py::dict out;
+          out["rows"] = std::move(rows);
+          out["expired"] = expired;
+          return out;
+        },
+        py::arg("state"), py::arg("use_macros") = true,
+        py::arg("deadline_ms") = 0,
+        "Structured ActionProgram enumeration (relay 2026-08-24-0 "
+        "Tranche A): {rows: [{rule, site_kind, site_ordinal, "
+        "param_kind, param_index, param_index2, child}], expired}. "
+        "Site ordinals follow the first-preorder unique law over "
+        "Axiom's own tree (NOT legacy count_ops order); u_choice / "
+        "term_index are semantic (rule-emission trace, never child "
+        "keys); u_pair is a fenced Axiom extension (legacy i_parts "
+        "pair-u branch). Distinct child set == successors(); every "
+        "row verify_edge-certified; records are never deduplicated "
+        "across programs, so same-program/different-child collisions "
+        "stay observable. Deadline censoring as successors().");
   }
 
   // ------------------------------------------ relay -4: tools tranche
@@ -1012,7 +1066,10 @@ PYBIND11_MODULE(axiom_sym, m) {
   //       to_lean, sidecar_line here; the RNS/CRT + NPRIMES +
   //       anchor2 ledger + acc-gemm/sha256 exposures land on
   //       intbirth (which gains INTERFACE_VERSION = 1)
-  m.attr("INTERFACE_VERSION") = 7;
+  //   8 = + structured_successors (relay 2026-08-24-0 Tranche A,
+  //       AX-MATHCYBER-ACTION-ABI-0: ActionProgram-addressed children
+  //       alongside successors(); additive)
+  m.attr("INTERFACE_VERSION") = 8;
   // Build provenance (relay 2026-08-14-1 ask 1): baked at compile
   // time — the version handshake alone cannot tell two builds apart.
   m.attr("GIT_SHA") = AX_GIT_SHA;
@@ -1024,5 +1081,5 @@ PYBIND11_MODULE(axiom_sym, m) {
       "solve_batch", "emit_chain", "frontier_eval", "gate_battery",
       "PyRand", "count_ops", "replay_verify",
       "verify_size_reject_count", "LeanCert", "to_lean",
-      "sidecar_line");
+      "sidecar_line", "structured_successors");
 }

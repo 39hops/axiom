@@ -72,6 +72,7 @@ add_executable(ax_tests
   mathgen/ntchain_test.cpp
   search/chassis_test.cpp
   search/rules_test.cpp
+  search/action_test.cpp
   search/emit_test.cpp
   search/firemask_test.cpp
   search/inverse_test.cpp

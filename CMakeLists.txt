@@ -46,6 +46,7 @@ add_library(axiom STATIC
   src/nn/intbirth.cpp
   src/search/verify.cpp
   src/search/successors.cpp
+  src/search/action.cpp
   src/search/beam.cpp
   src/search/rules.cpp
   src/search/rules2.cpp
