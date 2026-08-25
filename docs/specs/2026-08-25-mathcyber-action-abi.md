@@ -156,7 +156,10 @@ per-rule tables, and separate core/stress sections.
 
 ## Status update (2026-08-25, measured run)
 
-Contract frozen at 66661b9 BEFORE fixture exposure; fixture then copied
+Contract frozen at 66661b9 BEFORE fixture exposure (rebased to
+e8051d7 when the push met the remote's four MATHWORLD-desk docs
+commits — identical tree deltas, docs-only remote side; every 66661b9
+citation in this file and the relay reply maps to e8051d7); fixture then copied
 to `data/llmopt/axfixture/` (sha256 verified against the pins above;
 BAR-FIXTURE-INTEGRITY fires). Receipt:
 `logs/action_abi/action_abi_qual.json` (force-added; data/ and *.jsonl
