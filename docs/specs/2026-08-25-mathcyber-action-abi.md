@@ -154,6 +154,83 @@ fixture's actual JSON keys after exposure, semantics may not). Emits
 `logs/action_abi/action_abi_qual.json` with the full ladder, counters,
 per-rule tables, and separate core/stress sections.
 
+## Status update (2026-08-25, measured run)
+
+Contract frozen at 66661b9 BEFORE fixture exposure; fixture then copied
+to `data/llmopt/axfixture/` (sha256 verified against the pins above;
+BAR-FIXTURE-INTEGRITY fires). Receipt:
+`logs/action_abi/action_abi_qual.json` (force-added; data/ and *.jsonl
+are ignored by convention).
+
+Native bars: BAR-LEGACY fires (551 tests pass, 1 pre-existing skip for
+an absent data file; byte-parity test green). BAR-AGREE, BAR-REPLAY,
+BAR-SEMANTIC fire (8/8 ActionABI tests, first run). BAR-NO-REQUIRED-
+FAILURE fires: 0 fixture-internal same-key/different-child rows
+(distinct program keys 491/725, matching the house booking) and 0
+axiom-side same-program/different-child collisions.
+
+CORE (101 parent rows / 64 unique parent_id — multiplicity kept):
+A1 admits 6/64 unique parents (6/101 rows); 58 unique parents charge
+`roundtrip_divergence`, 0 parse failures. Action rows (725):
+A4_PASS 7; roundtrip_divergence 703; unsupported_rule 11 (euler,
+factor, together, i_heurisch — llmopt-only vocabulary, charged
+generically); legal_set_child_mismatch 4 (cancel 2, expand 1,
+i_usub 1); all ordinal/param/collision/unaddressable/undecided
+counters 0 on the admitted domain. Legal-set measurement over the 6
+admitted parents (shared native-rule domain): house 11 children,
+axiom 21, shared 7 — axiom's legal set is a superset-leaning overlap
+(i_parts u-enumeration and tranche-3 ansatz rules fire more moves
+natively), measured not repaired.
+
+I_UNPROD-STRESS (2,894 edges, separate denominator): A4_PASS 77;
+roundtrip_divergence 2,711; term_index_mismatch 99;
+site_ordinal_mismatch 7; every other counter 0 — in particular 0
+unaddressable and 0 collisions on the admitted domain.
+
+Tier-B DIAGNOSIS of the dominant `roundtrip_divergence` (sympy-1.14
+sstr of sympify(axiom string) vs the house string; diagnosis only,
+never upgrading Tier-A): ordering-only spelling divergence (same
+SymPy expression, printer outside its pinned zoo envelope —
+print_sstr.hpp is scoped "zoo, not sympy-general") accounts for 41/58
+divergent core parents and 2,227/2,495 divergent unique stress
+parents; genuine parse-time canonicalization change (e.g. numeric
+coefficient distribution over Add, which alters the i_parts factor
+list) accounts for 17 core / 268 stress. The ordinal mismatches on
+admitted rows (99 term_index, 7 site_ordinal) are the anticipated
+stored-arg-order divergence between Axiom's canonical order and
+SymPy's srepr order — the relay's "scientific outcome to MEASURE".
+
+READING: the structured ActionProgram ABI is BUILT, additive, and
+sound on its native bars; interchange coverage is ADMISSION-LIMITED
+by the sstr printer's zoo envelope, not by the ABI. The follow-up
+rung with the largest measured payoff is a generic (non-fixture-
+conditioned) extension of the sympy-order printer beyond the zoo:
+Tier-B says it would lift unique-parent admission from 6/64 toward
+47/64 core and from ~393 toward ~2,620/2,888 stress. Proposed to the
+house in relay reply 2026-08-25-0; not built here (Tranche A fence).
+
+### Dual-audit disclosures (second auditor, 2026-08-25; no BLOCKER/MAJOR)
+
+- Charging order: child-sstr admission runs AFTER the A2 rule/carrier
+  check, so a row failing both charges the rule counter (deterministic,
+  single-bucket; stated here since the contract wording was ambiguous).
+- Tier-A is implemented as canonical-sstr string equality of two
+  axiom-parsed children — equivalent to hash-consed same() iff the
+  printer is injective on canonical trees (both sides print through the
+  same printer; proxy disclosed).
+- Legal-set measurement table: house side filtered to native rules,
+  axiom side is the full structured set — `axiom_only` is inflated by
+  moves outside the shared domain (measured-only table; not a bar).
+- i_unprod seen-dedup means a later term producing an identical
+  antiderivative can never carry its own ordinal; such rows land in
+  `term_index_mismatch` (measured, by design).
+- run_rule catches std::exception only (parity with legacy fire());
+  a non-std exception would leave the trace armed with no output
+  effect. Unknown site_kind letters (unreachable on the pinned
+  fixture) would crash rather than charge a generic counter, and a
+  same-rule/different-kind residual would mislabel as
+  site_ordinal_mismatch — both charge-taxonomy edges, never passes.
+
 ## Out of scope (fenced)
 
 No NN/scorer, no Tranche B/C, no llmopt mutation, no legacy

@@ -1,0 +1,157 @@
+{
+ "interface_version": 8,
+ "git_sha": "c154ac1ca6f8e2a1b6a0a1fb284af0f732c9191f-dirty",
+ "integrity": {
+  "parents.jsonl": {
+   "sha256": "bc15cacd3d52ab64921acb4b63427b3f6e493c7595d2111a7b490dbc5fdce4aa",
+   "rows": 101,
+   "pin_ok": true,
+   "count_ok": true
+  },
+  "actions.jsonl": {
+   "sha256": "829b2cd044ad1f410176ce3b8f46af63065d4a866240253b06163a50255d8111",
+   "rows": 725,
+   "pin_ok": true,
+   "count_ok": true
+  },
+  "unprod_stress.jsonl": {
+   "sha256": "e13bea64759a7cea67e0c512e8169f4e79978d7acd9d5e2ac2f5adf8ff6e79c6",
+   "rows": 2894,
+   "pin_ok": true,
+   "count_ok": true
+  },
+  "BAR_FIXTURE_INTEGRITY": true
+ },
+ "core": {
+  "parents": {
+   "rows": 101,
+   "unique_parent_id": 64,
+   "row_multiplicity_note": "historical (episode, step) multiplicity kept; unique transported identities reported separately, never deduped out of the booked denominator",
+   "A1_admitted_unique": 6,
+   "A1_admitted_rows": 6,
+   "admission_fail_by": {
+    "roundtrip_divergence": 58
+   }
+  },
+  "actions": {
+   "rows": 725,
+   "A4_PASS": 7,
+   "counters": {
+    "parse_failure": 0,
+    "roundtrip_divergence": 703,
+    "unsupported_carrier": 0,
+    "unsupported_rule": 11,
+    "legal_set_child_mismatch": 4,
+    "site_ordinal_mismatch": 0,
+    "u_choice_mismatch": 0,
+    "term_index_mismatch": 0,
+    "unaddressable_program": 0,
+    "same_program_diff_child_collision": 0,
+    "provenance_only_mismatch": 0,
+    "undecided": 0
+   },
+   "per_rule": {
+    "cancel": {
+     "roundtrip_divergence": 33,
+     "legal_set_child_mismatch": 2
+    },
+    "euler": {
+     "roundtrip_divergence": 77,
+     "unsupported_rule": 2
+    },
+    "expand": {
+     "roundtrip_divergence": 87,
+     "legal_set_child_mismatch": 1
+    },
+    "factor": {
+     "roundtrip_divergence": 59,
+     "unsupported_rule": 3
+    },
+    "i_ansatz_exp": {
+     "roundtrip_divergence": 5
+    },
+    "i_apart": {
+     "roundtrip_divergence": 2
+    },
+    "i_const": {
+     "roundtrip_divergence": 1,
+     "A4_PASS": 1
+    },
+    "i_const_factor": {
+     "roundtrip_divergence": 32,
+     "A4_PASS": 2
+    },
+    "i_heurisch": {
+     "roundtrip_divergence": 34,
+     "unsupported_rule": 3
+    },
+    "i_linear_basis": {
+     "roundtrip_divergence": 14,
+     "A4_PASS": 1
+    },
+    "i_parts": {
+     "roundtrip_divergence": 256
+    },
+    "i_sqrt_basis": {
+     "roundtrip_divergence": 5
+    },
+    "i_sum": {
+     "roundtrip_divergence": 19,
+     "A4_PASS": 2
+    },
+    "i_transcend_div": {
+     "roundtrip_divergence": 5
+    },
+    "i_unprod": {
+     "roundtrip_divergence": 12,
+     "A4_PASS": 1
+    },
+    "i_usub": {
+     "roundtrip_divergence": 6,
+     "legal_set_child_mismatch": 1
+    },
+    "powsimp": {
+     "roundtrip_divergence": 1
+    },
+    "together": {
+     "roundtrip_divergence": 35,
+     "unsupported_rule": 3
+    },
+    "trigsimp": {
+     "roundtrip_divergence": 20
+    }
+   },
+   "distinct_program_keys": 491,
+   "fixture_internal_same_key_diff_child": 0,
+   "axiom_same_program_diff_child": 0
+  },
+  "BAR_NO_REQUIRED_FAILURE": true,
+  "legal_set_measurement": {
+   "parents_compared": 6,
+   "house_children": 11,
+   "axiom_children": 21,
+   "shared": 7,
+   "house_only": 4,
+   "axiom_only": 14
+  }
+ },
+ "stress": {
+  "rows": 2894,
+  "A4_PASS": 77,
+  "counters": {
+   "parse_failure": 0,
+   "roundtrip_divergence": 2711,
+   "unsupported_carrier": 0,
+   "unsupported_rule": 0,
+   "legal_set_child_mismatch": 0,
+   "site_ordinal_mismatch": 7,
+   "u_choice_mismatch": 0,
+   "term_index_mismatch": 99,
+   "unaddressable_program": 0,
+   "same_program_diff_child_collision": 0,
+   "provenance_only_mismatch": 0,
+   "undecided": 0
+  },
+  "denominator_note": "term_index replay/addressability only \u2014 never full legal-set parents"
+ }
+}
