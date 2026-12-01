@@ -46,8 +46,15 @@ class parser {
   }
 
  private:
+  static constexpr int kMaxDepth = 256;
   std::string_view s_;
   std::size_t i_ = 0;
+  int depth_ = 0;
+
+  void enter() {
+    if (++depth_ > kMaxDepth) fail("expression nesting too deep");
+  }
+  void leave() { --depth_; }
 
   [[noreturn]] void fail(const std::string& msg) const {
     throw parse_error("parse: " + msg, i_);
@@ -78,6 +85,7 @@ class parser {
 
   // sum := term (('+'|'-') term)*
   expr sum() {
+    enter();
     expr e = term();
     for (;;) {
       skip_ws();
@@ -85,8 +93,10 @@ class parser {
         e = e + term();
       else if (eat('-'))
         e = e - term();
-      else
+      else {
+        leave();
         return e;
+      }
     }
   }
 

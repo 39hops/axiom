@@ -97,7 +97,7 @@ mat cholesky(const mat& a) {
   for (std::size_t j = 0; j < n; ++j) {
     double d = a(j, j);
     for (std::size_t k = 0; k < j; ++k) d -= l(j, k) * l(j, k);
-    if (d <= 0.0) throw std::domain_error("cholesky: matrix not SPD");
+    if (!(d > 0.0)) throw std::domain_error("cholesky: matrix not SPD");
     l(j, j) = std::sqrt(d);
     for (std::size_t i = j + 1; i < n; ++i) {
       double s = a(i, j);
@@ -110,6 +110,8 @@ mat cholesky(const mat& a) {
 
 vec cholesky_solve(const mat& l, const vec& b) {
   const std::size_t n = l.rows();
+  if (l.cols() != n)
+    throw std::invalid_argument("cholesky_solve: L must be square");
   if (b.size() != n) throw std::invalid_argument("cholesky_solve: size mismatch");
   // forward substitution L y = b
   vec y(n);

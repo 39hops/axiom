@@ -67,12 +67,22 @@ class pool {
     }
     auto sp = std::make_shared<const node>(std::move(n));
     p.map_.emplace(sp->h, sp);
+    if (p.map_.size() >= p.sweep_threshold_) {
+      for (auto it = p.map_.begin(); it != p.map_.end();) {
+        if (it->second.expired())
+          it = p.map_.erase(it);
+        else
+          ++it;
+      }
+      p.sweep_threshold_ = std::max<std::size_t>(4096, p.map_.size() * 2);
+    }
     return node_access::wrap(std::move(sp));
   }
 
  private:
   std::mutex mu_;
   std::unordered_multimap<std::size_t, std::weak_ptr<const node>> map_;
+  std::size_t sweep_threshold_ = 4096;
 };
 
 const node& deref(const expr& e) { return *node_access::get(e); }
@@ -121,9 +131,9 @@ expr make_pow(const expr& b, const expr& e) {
       }
     }
     // (x^a)^b -> x^(a*b) only when sound over the reals: b an integer
-    // (always valid), or -1 <= a <= 1 (x^a is the principal branch, e.g.
-    // (sqrt(x))^2 = x). NOT for even a with fractional b: (x^2)^(1/2) is
-    // |x|, not x.
+    // (always valid), or -1 <= a <= 1 with ODD numerator (e.g. a = 1/2,
+    // 1/3, -1/2, 1, -1; NOT even-numerator fractions like a = 2/3 where
+    // ((-1)^(2/3))^(3/2) = 1 != -1).
     if (bn.k == kind::pow) {
       const node& inner_exp = deref(bn.a[1]);
       if (inner_exp.k == kind::num) {
@@ -132,7 +142,9 @@ expr make_pow(const expr& b, const expr& e) {
         const bool outer_int = en.val.den() == bigint(1);
         const bool inner_small =
             !(inner_exp.val > one) && !(inner_exp.val < neg_one);
-        if (outer_int || inner_small)
+        const bool inner_odd_num =
+            !(inner_exp.val.num() % bigint(2)).is_zero();
+        if (outer_int || (inner_small && inner_odd_num))
           return make_pow(bn.a[0], make_num(inner_exp.val * en.val));
       }
     }
@@ -175,7 +187,19 @@ expr make_mul(std::vector<expr> factors) {
     else
       it->second = it->second + ex;  // exponent arithmetic re-canonicalizes
   }
-  if (coeff.is_zero()) return num_i(0);
+  if (coeff.is_zero()) {
+    // Do not silently fold 0 * 0^(-k) (i.e. 0/0) to 0.
+    for (const auto& [base, ex] : pows) {
+      const node& bn = deref(base);
+      const node& en = deref(ex);
+      if (bn.k == kind::num && bn.val.is_zero() && en.k == kind::num &&
+          en.val < rational{}) {
+        return pool::intern(
+            node{kind::mul, {}, {}, {num_i(0), make_pow(base, ex)}, 0});
+      }
+    }
+    return num_i(0);
+  }
   std::vector<expr> out;
   for (const auto& [base, ex] : pows) {
     const expr p = make_pow(base, ex);
@@ -251,7 +275,26 @@ expr make_add(std::vector<expr> terms) {
 }
 
 double to_double(const rational& q) {
-  return std::stod(q.num().to_string()) / std::stod(q.den().to_string());
+  const std::string ns = q.num().to_string();
+  const std::string ds = q.den().to_string();
+  try {
+    const double nv = std::stod(ns);
+    const double dv = std::stod(ds);
+    if (std::isfinite(nv) && std::isfinite(dv) && dv != 0.0) return nv / dv;
+  } catch (const std::out_of_range&) {
+    // Fall through to scaled leading-digit conversion for huge rationals.
+  }
+  const bool neg = !ns.empty() && ns[0] == '-';
+  const std::string na = neg ? ns.substr(1) : ns;
+  constexpr std::size_t kKeep = 18;
+  const std::size_t nk = std::min(na.size(), kKeep);
+  const std::size_t dk = std::min(ds.size(), kKeep);
+  const double nm = std::stod(na.substr(0, nk));
+  const double dm = std::stod(ds.substr(0, dk));
+  const int exp10 = static_cast<int>(na.size() - nk) -
+                    static_cast<int>(ds.size() - dk);
+  const double val = (nm / dm) * std::pow(10.0, static_cast<double>(exp10));
+  return neg ? -val : val;
 }
 
 }  // namespace

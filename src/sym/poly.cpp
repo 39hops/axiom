@@ -1,4 +1,5 @@
 #include <ax/sym/poly.hpp>
+#include <ax/sym/budget.hpp>
 
 #include <cstdlib>
 #include <stdexcept>
@@ -180,9 +181,14 @@ poly poly::from_expr(const expr& e, const expr& s) {
     const long long n = to_ll(ex.value().num());
     if (n < 0)
       throw std::invalid_argument("poly::from_expr: negative power");
+    if (n > 4096)
+      throw std::overflow_error("poly::from_expr: degree exceeds bound");
     const poly base = from_expr(e.args()[0], s);
     poly acc({kOne});
-    for (long long i = 0; i < n; ++i) acc = acc * base;
+    for (long long i = 0; i < n; ++i) {
+      check_work_budget();
+      acc = acc * base;
+    }
     return acc;
   }
   throw std::invalid_argument("poly::from_expr: not polynomial (function)");

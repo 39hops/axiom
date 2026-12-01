@@ -193,6 +193,103 @@ bool eval_at(const expr& e, std::map<std::string, double>& env, double& out) {
   return std::isfinite(out);
 }
 
+/** Conservative first-order IEEE-754 roundoff/cancellation error bound for
+    evaluating e at env. Used by equivalent() to suppress false NOT_EQUIVALENT
+    witnesses under catastrophic cancellation (e.g. sin(x + 1e9) vs expanded
+    angle-addition formula). */
+bool eval_with_bound(const expr& e, const std::map<std::string, double>& env,
+                     double& val, double& err) {
+  constexpr double kEps = 2.220446049250313e-16;
+  switch (e.k()) {
+    case kind::num:
+      try {
+        val = e.eval(env);
+      } catch (const std::exception&) {
+        return false;
+      }
+      if (!std::isfinite(val)) return false;
+      err = std::abs(val) * kEps;
+      return true;
+    case kind::sym: {
+      const auto it = env.find(e.name());
+      if (it == env.end()) return false;
+      val = it->second;
+      if (!std::isfinite(val)) return false;
+      err = std::abs(val) * kEps;
+      return true;
+    }
+    case kind::add: {
+      double s = 0.0;
+      double abs_s = 0.0;
+      double err_s = 0.0;
+      for (const expr& t : e.args()) {
+        double tv = 0.0, te = 0.0;
+        if (!eval_with_bound(t, env, tv, te)) return false;
+        s += tv;
+        abs_s += std::abs(tv);
+        err_s += te;
+      }
+      if (!std::isfinite(s)) return false;
+      val = s;
+      err = err_s + abs_s * kEps * static_cast<double>(e.args().size());
+      return true;
+    }
+    case kind::mul: {
+      double p = 1.0;
+      double pe = 0.0;
+      for (const expr& f : e.args()) {
+        double fv = 0.0, fe = 0.0;
+        if (!eval_with_bound(f, env, fv, fe)) return false;
+        pe = std::abs(p) * fe + std::abs(fv) * pe + std::abs(p * fv) * kEps;
+        p *= fv;
+      }
+      if (!std::isfinite(p) || !std::isfinite(pe)) return false;
+      val = p;
+      err = pe;
+      return true;
+    }
+    case kind::pow: {
+      double bv = 0.0, be = 0.0, ev = 0.0, ee = 0.0;
+      if (!eval_with_bound(e.args()[0], env, bv, be) ||
+          !eval_with_bound(e.args()[1], env, ev, ee))
+        return false;
+      val = std::pow(bv, ev);
+      if (!std::isfinite(val)) return false;
+      double deriv_b = (bv != 0.0) ? std::abs(ev * val / bv) : 0.0;
+      double deriv_e = (bv > 0.0) ? std::abs(val * std::log(bv)) : 0.0;
+      err = deriv_b * be + deriv_e * ee + std::abs(val) * 4.0 * kEps;
+      return std::isfinite(err);
+    }
+    case kind::fn: {
+      if (e.args().empty()) return false;
+      double av = 0.0, ae = 0.0;
+      if (!eval_with_bound(e.args()[0], env, av, ae)) return false;
+      try {
+        val = e.eval(env);
+      } catch (const std::exception&) {
+        return false;
+      }
+      if (!std::isfinite(val)) return false;
+      const std::string& nm = e.name();
+      if (nm == "sin" || nm == "cos") {
+        // Argument reduction for large |av| incurs |av|*kEps phase error.
+        err = ae + std::abs(av) * kEps + 2.0 * kEps;
+      } else if (nm == "tan") {
+        const double sec2 = 1.0 + val * val;
+        err = sec2 * (ae + std::abs(av) * kEps) + std::abs(val) * 4.0 * kEps;
+      } else if (nm == "exp") {
+        err = std::abs(val) * (ae + 2.0 * kEps);
+      } else if (nm == "log") {
+        err = (av != 0.0 ? ae / std::abs(av) : 0.0) + std::abs(val) * 2.0 * kEps;
+      } else {
+        err = ae + std::abs(val) * 4.0 * kEps;
+      }
+      return std::isfinite(err);
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 /** @param use_trial run the pre-expand factored-form cancellation.
@@ -272,9 +369,15 @@ std::optional<ax::bigint> exact_sqrt(const ax::bigint& n) {
 }
 
 ax::rational rat_pow(const ax::rational& q, long long k) {
+  if (k > 4096 || k < -4096)
+    throw std::overflow_error("rat_pow: exponent exceeds bound");
   ax::rational out{ax::bigint(1)};
   const ax::rational base = k >= 0 ? q : ax::rational(q.den(), q.num());
-  for (long long i = 0; i < (k >= 0 ? k : -k); ++i) out = out * base;
+  const long long mag = k >= 0 ? k : -k;
+  for (long long i = 0; i < mag; ++i) {
+    check_work_budget();
+    out = out * base;
+  }
   return out;
 }
 
@@ -696,7 +799,17 @@ expr canonical(const expr& e, const expr& x) {
   return count_ops(trial) < count_ops(plain) ? trial : plain;
 }
 
+bool has_zero_neg_pow(const expr& e) {
+  if (e.is_pow() && e.args()[0].is_num() && e.args()[0].value().is_zero() &&
+      e.args()[1].is_num() && e.args()[1].value() < kZero)
+    return true;
+  for (const expr& a : e.args())
+    if (has_zero_neg_pow(a)) return true;
+  return false;
+}
+
 verdict equivalent(const expr& a, const expr& b, const expr& x) {
+  if (has_zero_neg_pow(a) || has_zero_neg_pow(b)) return verdict::undecided;
   const expr c = canonical(a - b, x);
   if (c.is_num() && c.value() == kZero) return verdict::equivalent;
 
@@ -705,20 +818,25 @@ verdict equivalent(const expr& a, const expr& b, const expr& x) {
   int witnesses = 0;
   for (const double p : kSamplePoints) {
     env[x.name()] = p;
-    double va = 0.0;
-    double vb = 0.0;
-    if (!eval_at(a, env, va) || !eval_at(b, env, vb)) continue;
+    double va = 0.0, ea = 0.0;
+    double vb = 0.0, eb = 0.0;
+    if (!eval_with_bound(a, env, va, ea) || !eval_with_bound(b, env, vb, eb))
+      continue;
     ++valid;
     const double scale = std::max(std::abs(va), std::abs(vb));
-    if (std::abs(va - vb) > 1e-9 + 1e-9 * scale) {
+    const double tol = 1e-9 + 1e-9 * scale + 64.0 * (ea + eb);
+    if (std::abs(va - vb) > tol) {
       // Confirm at a nearby point to rule out a conditioning fluke.
       env[x.name()] = p + 1e-3;
-      double wa = 0.0;
-      double wb = 0.0;
-      if (eval_at(a, env, wa) && eval_at(b, env, wb) &&
-          std::abs(wa - wb) >
-              1e-9 + 1e-9 * std::max(std::abs(wa), std::abs(wb)))
-        ++witnesses;
+      double wa = 0.0, wea = 0.0;
+      double wb = 0.0, web = 0.0;
+      if (eval_with_bound(a, env, wa, wea) &&
+          eval_with_bound(b, env, wb, web)) {
+        const double wtol = 1e-9 +
+                            1e-9 * std::max(std::abs(wa), std::abs(wb)) +
+                            64.0 * (wea + web);
+        if (std::abs(wa - wb) > wtol) ++witnesses;
+      }
     }
   }
   if (witnesses >= kMinWitnesses && valid >= kMinValidPoints)

@@ -49,17 +49,22 @@ vec axpy(const vec& y, double h, std::initializer_list<double> cs,
 ode_result solve_ivp(const std::function<vec(double, const vec&)>& f,
                      double t0, double t1, vec y0, double reltol,
                      double abstol, double h0) {
+  if (y0.size() == 0)
+    throw std::invalid_argument("solve_ivp: y0 must be non-empty");
+  if (t1 < t0)
+    throw std::invalid_argument("solve_ivp: requires t1 >= t0");
   constexpr int kMaxSteps = 1000000;
   ode_result out;
   double t = t0;
   vec y = std::move(y0);
   out.t.push_back(t);
   out.y.push_back(y);
+  if (t1 == t0) return out;
   double h = h0 > 0.0 ? h0 : (t1 - t0) / 100.0;
   vec k1 = f(t, y);  // FSAL: reused across accepted steps
 
   while (t < t1) {
-    if (out.steps + out.rejected >= kMaxSteps) {
+    if (out.steps + out.rejected >= kMaxSteps || !(h > 0.0) || t + h == t) {
       out.converged = false;
       return out;
     }
@@ -85,6 +90,11 @@ ode_result solve_ivp(const std::function<vec(double, const vec&)>& f,
       err2 += (e / sc) * (e / sc);
     }
     const double err = std::sqrt(err2 / static_cast<double>(y.size()));
+    if (!std::isfinite(err)) {
+      ++out.rejected;
+      h *= 0.5;
+      continue;
+    }
     if (err <= 1.0) {
       t += h;
       y = y1;

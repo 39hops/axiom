@@ -1,5 +1,6 @@
 #include <ax/sym/poly.hpp>
 #include <ax/sym/solve.hpp>
+#include <ax/sym/expand.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -414,12 +415,12 @@ std::vector<expr> solve_linear_system(const std::vector<std::vector<expr>>& a,
   }
   for (std::size_t col = 0; col < n; ++col) {
     std::size_t piv = col;
-    while (piv < n && m[piv][col].same(zero)) ++piv;
+    while (piv < n && expand(m[piv][col]).same(zero)) ++piv;
     if (piv == n)
       throw std::domain_error("solve_linear_system: singular (zero pivot)");
     std::swap(m[col], m[piv]);
     for (std::size_t r = col + 1; r < n; ++r) {
-      if (m[r][col].same(zero)) continue;
+      if (expand(m[r][col]).same(zero)) continue;
       const expr f = m[r][col] / m[col][col];
       for (std::size_t k = col; k <= n; ++k)
         m[r][k] = m[r][k] - f * m[col][k];
