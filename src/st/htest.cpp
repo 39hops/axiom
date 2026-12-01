@@ -176,14 +176,19 @@ test_result ks_test(std::span<const double> xs,
     d = std::max({d, hi - f, f - lo});
   }
   // Asymptotic Kolmogorov tail: Q(x) = 2 sum_{k>=1} (-1)^{k-1} exp(-2k^2x^2).
+  // For very small x (x < 0.05), 1 - Q(x) < 1e-200 while the alternating sum
+  // fails to converge within 100 terms (yielding 0.0 at x = 0).
   const double x = std::sqrt(n) * d;
-  double q = 0.0;
-  for (int k = 1; k <= 100; ++k) {
-    const double term = 2.0 * std::exp(-2.0 * k * k * x * x);
-    q += (k % 2 == 1) ? term : -term;
-    if (term < 1e-12) break;
+  double q = 1.0;
+  if (x >= 0.05) {
+    q = 0.0;
+    for (int k = 1; k <= 100; ++k) {
+      const double term = 2.0 * std::exp(-2.0 * k * k * x * x);
+      q += (k % 2 == 1) ? term : -term;
+      if (term < 1e-12) break;
+    }
+    q = std::clamp(q, 0.0, 1.0);
   }
-  q = std::clamp(q, 0.0, 1.0);
   return {d, knan, knan, q};
 }
 

@@ -364,19 +364,25 @@ inline Op mul_rdiv(Op a, Op b, Op d) {
     inputs are normalized to fixed 2^32 scale at every rung). */
 inline std::int64_t isqrt_newton(std::int64_t x) {
   if (x <= 0) return 0;
-  std::int64_t r = x;
+  const std::uint64_t ux = static_cast<std::uint64_t>(x);
+  std::uint64_t r = ux;
   for (int i = 0; i < 40; i++) {
-    r = (r + x / r) / 2;
+    const std::uint64_t q = ux / r;
+    r = (r >> 1) + (q >> 1) + ((r & 1u) & (q & 1u));
     if (r < 1) r = 1;
   }
-  if (r * r > x) r -= 1;
-  if ((r + 1) * (r + 1) <= x) r += 1;
-  return r;
+  while (r > ux / r) --r;
+  while ((r + 1) <= ux / (r + 1)) ++r;
+  return static_cast<std::int64_t>(r);
 }
 /** round(sqrt(n)) exactly (ties impossible for integer n). */
 inline std::int64_t isqrt_round(std::int64_t n) {
-  const std::int64_t r = isqrt_newton(n);
-  return (n - r * r > (r + 1) * (r + 1) - n) ? r + 1 : r;
+  if (n <= 0) return 0;
+  const std::uint64_t un = static_cast<std::uint64_t>(n);
+  const std::uint64_t r = static_cast<std::uint64_t>(isqrt_newton(n));
+  return (un - r * r > (r + 1) * (r + 1) - un)
+             ? static_cast<std::int64_t>(r + 1)
+             : static_cast<std::int64_t>(r);
 }
 
 /** Integer row softmax at `scale` units via the shipped exp table

@@ -159,20 +159,20 @@ class mat {
   std::vector<double> d_;
 };
 
-/// True iff same shape and max element diff <= tol.
+/// True iff same shape and max element diff <= tol (false on NaN).
 inline bool approx_equal(const mat& a, const mat& b, double tol) {
   if (a.rows() != b.rows() || a.cols() != b.cols()) return false;
   for (std::size_t i = 0; i < a.rows(); ++i)
     for (std::size_t j = 0; j < a.cols(); ++j)
-      if (std::abs(a(i, j) - b(i, j)) > tol) return false;
+      if (!(std::abs(a(i, j) - b(i, j)) <= tol)) return false;
   return true;
 }
 
-/// True iff same size and max element diff <= tol.
+/// True iff same size and max element diff <= tol (false on NaN).
 inline bool approx_equal(const vec& a, const vec& b, double tol) {
   if (a.size() != b.size()) return false;
   for (std::size_t i = 0; i < a.size(); ++i)
-    if (std::abs(a[i] - b[i]) > tol) return false;
+    if (!(std::abs(a[i] - b[i]) <= tol)) return false;
   return true;
 }
 

@@ -78,6 +78,7 @@ add_executable(ax_tests
   search/inverse_test.cpp
   search/oracle_fuzz_test.cpp
   zx/zx_test.cpp
+  audit_regression_test.cpp
 )
 target_compile_definitions(ax_tests PRIVATE
   AX_SOURCE_DIR="${CMAKE_SOURCE_DIR}")

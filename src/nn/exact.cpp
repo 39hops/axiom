@@ -68,6 +68,7 @@ int64_t floor_div(int64_t a, int64_t b) {
 int64_t lerp(const std::vector<int64_t>& t, int64_t u, int fbits) {
   const int64_t idx = u >> fbits;
   const int64_t frac = u & ((1ll << fbits) - 1);
+  if (idx < 0) return t.front();
   if (idx >= static_cast<int64_t>(t.size()) - 1) return t.back();
   return t[static_cast<std::size_t>(idx)] +
          (((t[static_cast<std::size_t>(idx) + 1] -

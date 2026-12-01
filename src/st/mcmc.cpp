@@ -60,15 +60,15 @@ double ess(std::span<const double> chain) {
     return s / static_cast<double>(n);
   };
 
-  // Geyer initial positive sequence: sum rho over adjacent pairs while the
-  // pair sum stays positive.
+  // Geyer initial positive sequence: sum even-odd pairs Gamma_m = rho_{2m} +
+  // rho_{2m+1} for m >= 0 while positive; tau = -1 + 2 * sum Gamma_m.
   double sum = 0.0;
-  for (std::size_t k = 1; k + 1 < n; k += 2) {
+  for (std::size_t k = 0; k + 1 < n; k += 2) {
     const double pair = (autocov(k) + autocov(k + 1)) / c0;
     if (pair <= 0.0) break;
     sum += pair;
   }
-  const double denom = 1.0 + 2.0 * sum;
+  const double denom = std::max(1.0, -1.0 + 2.0 * sum);
   const double e = static_cast<double>(n) / denom;
   return std::min(e, static_cast<double>(n));
 }

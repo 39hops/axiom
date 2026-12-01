@@ -153,8 +153,10 @@ namespace {
 
 double max_abs(const vec& g) {
   double m = 0.0;
-  for (std::size_t i = 0; i < g.size(); ++i)
+  for (std::size_t i = 0; i < g.size(); ++i) {
+    if (!std::isfinite(g[i])) return std::numeric_limits<double>::quiet_NaN();
     m = std::max(m, std::abs(g[i]));
+  }
   return m;
 }
 
