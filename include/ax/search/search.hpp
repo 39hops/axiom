@@ -14,7 +14,9 @@
     conservative-sound). */
 #include <ax/sym/expr.hpp>
 
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -79,6 +81,36 @@ struct rule_set {
   std::vector<rule> integral;  // Integral-node rules
   std::vector<algebra_move> algebra;
   external_slots external;
+  /** Unique identity per rule_set instance so thread-local rule_cache never
+      cross-contaminates distinct rule sets or same-name rules with different
+      implementations. */
+  std::uint64_t cache_id = next_cache_id();
+
+  static std::uint64_t next_cache_id() {
+    static std::atomic<std::uint64_t> counter{1};
+    return counter.fetch_add(1, std::memory_order_relaxed);
+  }
+  rule_set() = default;
+  rule_set(const rule_set& o)
+      : core(o.core),
+        macros(o.macros),
+        integral(o.integral),
+        algebra(o.algebra),
+        external(o.external),
+        cache_id(next_cache_id()) {}
+  rule_set& operator=(const rule_set& o) {
+    if (this != &o) {
+      core = o.core;
+      macros = o.macros;
+      integral = o.integral;
+      algebra = o.algebra;
+      external = o.external;
+      cache_id = next_cache_id();
+    }
+    return *this;
+  }
+  rule_set(rule_set&&) noexcept = default;
+  rule_set& operator=(rule_set&&) noexcept = default;
 };
 
 /** The default native rule set (grows with tranches). */

@@ -5,8 +5,10 @@
 #include <ax/core/fft.hpp>
 #include <ax/core/int256.hpp>
 #include <ax/core/nt.hpp>
+#include <ax/la/decomp.hpp>
 #include <ax/la/mat.hpp>
 #include <ax/nn/intbirth_core.hpp>
+#include <ax/num/ode.hpp>
 #include <ax/num/opt.hpp>
 #include <ax/num/quad.hpp>
 #include <ax/num/root.hpp>
@@ -23,6 +25,7 @@
 #include <ax/sym/print.hpp>
 #include <ax/sym/print_lean.hpp>
 #include <ax/sym/series.hpp>
+#include <ax/sym/solve.hpp>
 
 #include <gtest/gtest.h>
 
@@ -206,6 +209,102 @@ TEST(AuditNN, IsqrtNewtonNearInt64MaxNoUb) {
   const std::int64_t x = std::numeric_limits<std::int64_t>::max();
   const std::int64_t r = ax::nn::ib::core::isqrt_newton(x);
   EXPECT_EQ(r, 3037000499LL);
+}
+
+TEST(AuditLean, RawAstPreservesDivisionAndHypothesisForXDivX) {
+  const expr x = expr::symbol("x");
+  const auto c = ax::sym::to_lean("x/x", "1", x);
+  ASSERT_TRUE(c.eligible);
+  EXPECT_FALSE(c.reflexive);
+  EXPECT_NE(c.statement.find("(h1 : x ≠ 0)"), std::string::npos) << c.statement;
+  EXPECT_NE(c.statement.find("x/x = 1"), std::string::npos) << c.statement;
+  EXPECT_EQ(c.statement.find("by rfl"), std::string::npos) << c.statement;
+}
+
+TEST(AuditLean, ZeroDivZeroRejectedAndKeywordsEscapedAndHypNoCollision) {
+  const expr x = expr::symbol("x");
+  EXPECT_FALSE(ax::sym::to_lean("0/0", "0", x).eligible);
+  EXPECT_FALSE(ax::sym::to_lean("1/0", "1/0", x).eligible);
+
+  const auto kw = ax::sym::to_lean("in + 1", "1 + in", x);
+  ASSERT_TRUE(kw.eligible);
+  EXPECT_NE(kw.statement.find("«in»"), std::string::npos) << kw.statement;
+
+  const auto hc = ax::sym::to_lean("h1/x", "h1/x", x);
+  ASSERT_TRUE(hc.eligible);
+  EXPECT_NE(hc.statement.find("(hd1 : x ≠ 0)"), std::string::npos)
+      << hc.statement;
+}
+
+TEST(AuditSym, ZeroDivZeroDoesNotFoldToZeroAndEvenNumFracPowSound) {
+  const expr x = expr::symbol("x");
+  const expr z = parse("0/0");
+  EXPECT_FALSE(z.same(expr::num(0)));
+  EXPECT_NE(ax::sym::equivalent(z, expr::num(0), x),
+            ax::sym::verdict::equivalent);
+
+  // Over reals at x = -1: ((-1)^(2/3))^(3/2) = 1 != -1 = x.
+  const expr p = parse("(x**(2/3))**(3/2)");
+  EXPECT_FALSE(p.same(x));
+}
+
+TEST(AuditSym, OracleCancellationGuardNoFalseNotEquivalent) {
+  const expr x = expr::symbol("x");
+  const expr a = parse("sin(x + 1000000000)");
+  const expr b = parse("sin(1000000000)*cos(x) + cos(1000000000)*sin(x)");
+  EXPECT_NE(ax::sym::equivalent(a, b, x), ax::sym::verdict::not_equivalent);
+  // Genuine inequality still returns NOT_EQUIVALENT:
+  EXPECT_EQ(ax::sym::equivalent(parse("sin(x)"), parse("cos(x)"), x),
+            ax::sym::verdict::not_equivalent);
+}
+
+TEST(AuditSym, HugeRationalToDoubleAndParseDepthAndSolveSymbolicZeroPivot) {
+  const std::string big = "1" + std::string(400, '0');
+  const rational q(bigint(big), bigint(big) + bigint(1));
+  const double v = expr::num(q).eval({});
+  EXPECT_NEAR(v, 1.0, 1e-12);
+
+  std::string deep(300, '(');
+  deep += "x";
+  deep += std::string(300, ')');
+  EXPECT_THROW((void)parse(deep), ax::sym::parse_error);
+
+  // Unexpanded zero pivot (x+1)^2 - x^2 - 2*x - 1 must be detected as singular.
+  const expr zero_unexp = parse("(x + 1)**2 - x**2 - 2*x - 1");
+  EXPECT_THROW(
+      (void)ax::sym::solve_linear_system({{zero_unexp}}, {expr::num(1)}),
+      std::domain_error);
+}
+
+TEST(AuditSearch, RuleCacheIsolatedForSameRuleNameAcrossRuleSets) {
+  const expr root = parse("Integral(sin(x), x)");
+  ax::search::rule_set r1;
+  r1.integral.push_back(
+      {"r_same", [](const expr&) { return std::vector<expr>{}; }});
+  ax::search::rule_set r2;
+  r2.integral.push_back(
+      {"r_same", [](const expr&) { return std::vector<expr>{parse("-cos(x)")}; }});
+  const auto s1 = ax::search::successors(ax::search::state{root}, r1, {});
+  const auto s2 = ax::search::successors(ax::search::state{root}, r2, {});
+  EXPECT_TRUE(s1.empty());
+  EXPECT_EQ(s2.size(), 1u);
+}
+
+TEST(AuditNumStats, OdeEmptyAndBackwardAndCholeskyNan) {
+  auto f = [](double, const ax::la::vec& y) { return y; };
+  EXPECT_THROW((void)ax::num::solve_ivp(f, 0.0, 1.0, ax::la::vec(0)),
+               std::invalid_argument);
+  EXPECT_THROW((void)ax::num::solve_ivp(f, 1.0, 0.0, ax::la::vec({1.0})),
+               std::invalid_argument);
+
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  ax::la::mat m(2, 2);
+  m(0, 0) = nan;
+  m(1, 1) = 1.0;
+  EXPECT_THROW((void)ax::la::cholesky(m), std::domain_error);
+  ax::la::mat rect(2, 3);
+  EXPECT_THROW((void)ax::la::cholesky_solve(rect, ax::la::vec({1.0, 1.0})),
+               std::invalid_argument);
 }
 
 }  // namespace

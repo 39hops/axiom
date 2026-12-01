@@ -22,7 +22,7 @@ TEST(LeanCert, PolynomialIsRingClosable) {
   ASSERT_TRUE(c.eligible);
   EXPECT_EQ(c.tactic, "ring");
   EXPECT_EQ(c.statement,
-            "example (x : ℝ) : (x + 1)^2 = 2*x + x^2 + 1 := by ring");
+            "example (x : ℝ) : (x + 1)^2 = x^2 + 2*x + 1 := by ring");
   EXPECT_TRUE(c.atoms.empty());
 }
 
@@ -35,7 +35,7 @@ TEST(LeanCert, FnSubtermsGeneralizeToAtoms) {
   EXPECT_EQ(c.atoms[0].first, "a1");
   EXPECT_EQ(c.atoms[0].second, "sin(x)");
   EXPECT_EQ(c.statement,
-            "example (a1 x : ℝ) : (x + a1)*a1 = x*a1 + a1^2 := by ring");
+            "example (a1 x : ℝ) : a1*(x + a1) = x*a1 + a1^2 := by ring");
 }
 
 TEST(LeanCert, DistinctAtomsGetDistinctNames) {
@@ -81,11 +81,12 @@ TEST(LeanCert, DivisionEmitsNonzeroHypothesesAndFieldSimp) {
 }
 
 TEST(LeanCert, NumericDenominatorNeedsNoHypothesis) {
-  // x/2 + x/2 merges to x at parse time, so the row lands reflexive;
-  // the point under test is the absence of a nonzero hypothesis.
+  // Raw AST preserves x/2 + x/2 (no pre-canonicalization collapse to x),
+  // so Lean's `ring` verifies the identity and no nonzero hypothesis is needed.
   const lean_cert c = to_lean("x/2 + x/2", "x", x);
   ASSERT_TRUE(c.eligible);
-  EXPECT_TRUE(c.reflexive);
+  EXPECT_FALSE(c.reflexive);
+  EXPECT_EQ(c.tactic, "ring");
   EXPECT_EQ(c.statement.find("≠ 0"), std::string::npos);
 }
 

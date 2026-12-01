@@ -1,0 +1,74 @@
+name: axiom CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  linux-release-debug:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure & build (Release)
+        run: |
+          cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-rel -j4
+      - name: Test (Release)
+        run: ctest --test-dir build-rel -j4 --output-on-failure
+      - name: Configure & build (Debug)
+        run: |
+          cmake -S . -B build-dbg -G Ninja -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build-dbg -j4
+      - name: Test (Debug)
+        run: ctest --test-dir build-dbg -j4 --output-on-failure
+
+  linux-asan-ubsan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure & build (Debug + ASan/UBSan)
+        run: |
+          cmake -S . -B build-ubsan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build-ubsan -j4
+      - name: Test (ASan/UBSan)
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build-ubsan -j4 --output-on-failure
+
+  macos-release:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure & build (Release)
+        run: |
+          cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-rel -j4
+      - name: Test (Release)
+        run: ctest --test-dir build-rel -j4 --output-on-failure
+
+  python-differential:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tools and test-only Python deps
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          pip install sympy
+      - name: Build axiom-oracle (Release)
+        run: |
+          cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-rel --target axiom-oracle -j4
+      - name: Run independent Python differential oracle checks
+        run: python3 tests/differential_oracle.py build-rel/axiom-oracle

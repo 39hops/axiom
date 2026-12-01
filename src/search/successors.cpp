@@ -109,21 +109,24 @@ struct expr_key_eq {
   bool operator()(const expr& a, const expr& b) const { return a.same(b); }
 };
 
-/** Per-(rule-name, node) memo. Keyed by value (string + hash-consed expr)
-    so temporary rule_set allocations cannot cause dangling-pointer ABA
-    collisions and hash collisions cannot alias distinct expressions. */
+/** Per-(rule_set-id, rule-name, node) memo. Keyed by value (cache_id + string
+    + hash-consed expr) so distinct rule sets, same-name rules with different
+    implementations, and hash collisions cannot cross-contaminate cache entries. */
 struct rule_cache_key {
+  std::uint64_t ruleset_id;
   std::string name;
   expr node;
   bool operator==(const rule_cache_key& o) const {
-    return name == o.name && node.same(o.node);
+    return ruleset_id == o.ruleset_id && name == o.name && node.same(o.node);
   }
 };
 struct rule_cache_key_hash {
   std::size_t operator()(const rule_cache_key& k) const {
+    std::size_t h0 = std::hash<std::uint64_t>{}(k.ruleset_id);
     std::size_t h1 = std::hash<std::string>{}(k.name);
     std::size_t h2 = k.node.hash();
-    return h1 ^ (h2 + 0x9e3779b97f4a7c15ull + (h1 << 6) + (h1 >> 2));
+    std::size_t h = h0 ^ (h1 + 0x9e3779b97f4a7c15ull + (h0 << 6) + (h0 >> 2));
+    return h ^ (h2 + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2));
   }
 };
 
@@ -186,7 +189,7 @@ std::vector<std::pair<std::string, state>> successors(
            std::chrono::steady_clock::now() > *opt.deadline;
   };
   const auto fire = [&](const rule& r, const expr& node) {
-    const rule_cache_key key{r.first, node};
+    const rule_cache_key key{rules.cache_id, r.first, node};
     auto it = rule_cache.find(key);
     if (it == rule_cache.end()) {
       std::vector<expr> rewrites;
