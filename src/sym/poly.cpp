@@ -19,14 +19,17 @@ long long to_ll(const bigint& b) {
   }
 }
 
-/** Positive divisors of |n|, n != 0. */
-std::vector<long long> divisors(long long n) {
-  if (n < 0) n = -n;
-  std::vector<long long> out;
-  for (long long d = 1; d * d <= n; ++d) {
-    if (n % d == 0) {
+/** Positive divisors of |n|, n != 0. Uses uint64_t to avoid LLONG_MIN negation
+    and d*d overflow UB. */
+std::vector<std::uint64_t> divisors(long long n) {
+  const std::uint64_t u =
+      n < 0 ? (~static_cast<std::uint64_t>(n) + 1u)
+            : static_cast<std::uint64_t>(n);
+  std::vector<std::uint64_t> out;
+  for (std::uint64_t d = 1; d <= u / d; ++d) {
+    if (u % d == 0) {
       out.push_back(d);
-      if (d != n / d) out.push_back(n / d);
+      if (d != u / d) out.push_back(u / d);
     }
   }
   return out;
@@ -133,10 +136,12 @@ std::vector<rational> poly::rational_roots() const {
   const long long a0 = to_ll((c_[low] * rational(lcm_den)).num());
   const long long an = to_ll((c_.back() * rational(lcm_den)).num());
   if (a0 == 0 || an == 0) return roots;  // degenerate after strip: no more
-  for (const long long p : divisors(a0)) {
-    for (const long long q : divisors(an)) {
+  for (const std::uint64_t p : divisors(a0)) {
+    const bigint bp(std::to_string(p));
+    for (const std::uint64_t q : divisors(an)) {
+      const bigint bq(std::to_string(q));
       for (const int sign : {1, -1}) {
-        const rational cand(bigint(sign * p), bigint(q));
+        const rational cand(sign < 0 ? -bp : bp, bq);
         if (!eval(cand).is_zero()) continue;
         bool seen = false;
         for (const rational& r : roots) seen = seen || r == cand;

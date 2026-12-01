@@ -94,8 +94,8 @@ std::optional<long long> as_small_int(const rational& q) {
 
 std::optional<rational> rational_pow(const rational& base, long long e) {
   if (e == 0) return rational(bigint(1));
+  if (e > 1024 || e < -1024) return std::nullopt;  // keep symbolic, avoid blowup
   const long long mag = e < 0 ? -e : e;
-  if (mag > 1024) return std::nullopt;  // keep symbolic, avoid blowup
   rational r(bigint(1));
   for (long long i = 0; i < mag; ++i) r = r * base;
   if (e < 0) {

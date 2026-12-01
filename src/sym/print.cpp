@@ -82,7 +82,8 @@ std::string text(const expr& e) {
       const expr& b = e.args()[0];
       const expr& ex = e.args()[1];
       std::string bs = text_atom_or_paren(b);
-      if (b.is_pow()) bs = "(" + text(b) + ")";  // (x^y)^z unambiguous
+      if (b.is_pow() || (b.is_num() && !(b.value().den() == bigint(1))))
+        bs = "(" + text(b) + ")";  // (x^y)^z and (p/q)^z unambiguous
       std::string es;
       if (ex.is_num() && ex.value().den() == bigint(1))
         es = ex.value().to_string();  // integer exponent, incl. negative

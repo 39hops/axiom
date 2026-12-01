@@ -9,6 +9,7 @@
 #include <iostream>
 #include <chrono>
 #include <map>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace ax::search {
@@ -108,8 +109,23 @@ struct expr_key_eq {
   bool operator()(const expr& a, const expr& b) const { return a.same(b); }
 };
 
-/** Per-(rule, node) memo. Rules are pure; nodes are hash-consed. */
-using memo_key = std::pair<const void*, std::size_t>;
+/** Per-(rule-name, node) memo. Keyed by value (string + hash-consed expr)
+    so temporary rule_set allocations cannot cause dangling-pointer ABA
+    collisions and hash collisions cannot alias distinct expressions. */
+struct rule_cache_key {
+  std::string name;
+  expr node;
+  bool operator==(const rule_cache_key& o) const {
+    return name == o.name && node.same(o.node);
+  }
+};
+struct rule_cache_key_hash {
+  std::size_t operator()(const rule_cache_key& k) const {
+    std::size_t h1 = std::hash<std::string>{}(k.name);
+    std::size_t h2 = k.node.hash();
+    return h1 ^ (h2 + 0x9e3779b97f4a7c15ull + (h1 << 6) + (h1 >> 2));
+  }
+};
 
 }  // namespace
 
@@ -124,8 +140,8 @@ std::vector<std::pair<std::string, state>> successors(
   std::unordered_set<expr, expr_key_hash, expr_key_eq> seen;
   seen.insert(s.e);
 
-  static thread_local std::map<std::pair<const std::string*, std::size_t>,
-                               std::vector<expr>>
+  static thread_local std::unordered_map<rule_cache_key, std::vector<expr>,
+                                         rule_cache_key_hash>
       rule_cache;
   if (rule_cache.size() > 200'000 || clear_rule_cache_flag) {
     rule_cache.clear();
@@ -170,7 +186,7 @@ std::vector<std::pair<std::string, state>> successors(
            std::chrono::steady_clock::now() > *opt.deadline;
   };
   const auto fire = [&](const rule& r, const expr& node) {
-    const auto key = std::make_pair(&r.first, node.hash());
+    const rule_cache_key key{r.first, node};
     auto it = rule_cache.find(key);
     if (it == rule_cache.end()) {
       std::vector<expr> rewrites;
