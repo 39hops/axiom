@@ -67,26 +67,38 @@ expr diff(const expr& e, const expr& s) {
   }
   // Unevaluated carriers (Phase C search states):
   if (e.is_fn() && e.name() == "Integral") {
-    // d/dx Integral(f, ..., x) = drop the outermost (last) limit; this is
-    // the verify identity that never asks anyone to integrate.
+    // d/dx Integral(f, ..., x, ...) = drop matching integration variable;
+    // this is the verify identity that never asks anyone to integrate.
     const auto a = e.args();
-    if (a.back().same(s)) {
-      if (a.size() == 2) return a[0];
-      return expr::fn("Integral",
-                      std::vector<expr>(a.begin(), a.end() - 1));
+    for (std::size_t i = a.size(); i-- > 1;) {
+      if (a[i].same(s)) {
+        if (a.size() == 2) return a[0];
+        std::vector<expr> rem;
+        rem.reserve(a.size() - 1);
+        for (std::size_t j = 0; j < a.size(); ++j)
+          if (j != i) rem.push_back(a[j]);
+        return expr::fn("Integral", std::move(rem));
+      }
     }
     // independent variable: differentiate under the integral sign
+    const expr df = diff(a[0], s);
+    if (df.same(expr::num(0))) return expr::num(0);
     std::vector<expr> mapped(a.begin(), a.end());
-    mapped[0] = diff(a[0], s);
+    mapped[0] = df;
     return expr::fn("Integral", std::move(mapped));
   }
   if (e.is_fn() && e.name() == "Subs") {
     // chain rule through the carrier: d/dx Subs(F, u, g) =
-    // Subs(dF/du, u, g) * dg/dx — the inner dF/du peels Integrals, so a
-    // u-sub edge's derivative resolves without integrating anything
+    // Subs(dF/du, u, g) * dg/dx + (if x != u) Subs(dF/dx, u, g)
     const expr inner = diff(e.args()[0], e.args()[1]);
-    return expr::subs_carrier(inner, e.args()[1], e.args()[2]) *
-           diff(e.args()[2], s);
+    expr res = expr::subs_carrier(inner, e.args()[1], e.args()[2]) *
+               diff(e.args()[2], s);
+    if (!s.same(e.args()[1])) {
+      const expr explicit_d = diff(e.args()[0], s);
+      if (!explicit_d.same(expr::num(0)))
+        res = res + expr::subs_carrier(explicit_d, e.args()[1], e.args()[2]);
+    }
+    return res;
   }
   if (e.is_fn() && e.name() == "Derivative") {
     // stays symbolic: append a derivative wrapper (resolved by doit

@@ -210,13 +210,33 @@ std::vector<std::string> atom_names(const walk& w) {
     false positive only shrinks coverage (counted), never emits an unsound
     certificate. */
 bool raw_fenced(const std::string& s) {
-  for (std::size_t i = 0; i + 2 < s.size(); ++i) {
-    if (s[i] != '*' || s[i + 1] != '*' || s[i + 2] != '(') continue;
-    int depth = 0;
-    for (std::size_t j = i + 2; j < s.size(); ++j) {
-      if (s[j] == '(') ++depth;
-      if (s[j] == ')' && --depth == 0) break;
-      if (s[j] == '/') return true;
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    std::size_t k = 0;
+    if (s[i] == '^') {
+      k = i + 1;
+    } else if (i + 1 < s.size() && s[i] == '*' && s[i + 1] == '*') {
+      k = i + 2;
+      ++i;
+    } else {
+      continue;
+    }
+    while (k < s.size() && (s[k] == ' ' || s[k] == '\t')) ++k;
+    if (k >= s.size()) continue;
+    if (s[k] == '(') {
+      int depth = 0;
+      for (std::size_t j = k; j < s.size(); ++j) {
+        if (s[j] == '(') ++depth;
+        if (s[j] == ')' && --depth == 0) break;
+        if (s[j] == '/' || s[j] == '.') return true;
+      }
+    } else {
+      // Fence decimal fractional exponents such as x**0.5 or x^-0.5
+      if (s[k] == '+' || s[k] == '-') ++k;
+      while (k < s.size() &&
+             ((s[k] >= '0' && s[k] <= '9') || s[k] == '.')) {
+        if (s[k] == '.') return true;
+        ++k;
+      }
     }
   }
   return false;

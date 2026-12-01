@@ -259,7 +259,8 @@ std::vector<std::uint64_t> mul_mag(const std::vector<std::uint64_t>& a,
   if (a.empty() || b.empty()) return {};
   const std::size_t small = std::min(a.size(), b.size());
   if (small < karatsuba_threshold) return mul_school(a, b);
-  if (small < ntt_threshold) return mul_karatsuba(a, b);
+  if (small < ntt_threshold || 4 * (a.size() + b.size()) > (1ull << 23))
+    return mul_karatsuba(a, b);
   return mul_ntt(a, b);
 }
 
@@ -551,7 +552,9 @@ bigint pow(const bigint& a, unsigned long long e) {
 bigint modpow(bigint base, bigint exp, const bigint& m) {
   if (m.is_zero() || m.is_negative())
     throw std::domain_error("modpow: modulus must be positive");
-  bigint result{1};
+  if (exp.is_negative())
+    throw std::domain_error("modpow: negative exponent");
+  bigint result = bigint{1} % m;
   base = base % m;
   if (base.is_negative()) base = base + m;
   const bigint two{2};

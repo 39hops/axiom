@@ -137,7 +137,9 @@ double f_dist::pdf(double x) const {
 }
 double f_dist::cdf(double x) const {
   if (x <= 0.0) return 0.0;
-  return sf::beta_inc(0.5 * d1, 0.5 * d2, d1 * x / (d1 * x + d2));
+  if (std::isinf(x)) return 1.0;
+  const double z = 1.0 / (1.0 + d2 / (d1 * x));
+  return sf::beta_inc(0.5 * d1, 0.5 * d2, z);
 }
 double f_dist::quantile(double p) const {
   check_p(p);

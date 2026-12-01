@@ -28,15 +28,7 @@ inline i64 rdiv(i64 x, i64 d) {
   return x < 0 ? -r : r;
 }
 i64 isqrt_newton(i64 x) {
-  if (x <= 0) return 0;
-  i64 r = x;
-  for (int i = 0; i < 40; i++) {
-    r = (r + x / r) / 2;
-    if (r < 1) r = 1;
-  }
-  if (r * r > x) r -= 1;
-  if ((r + 1) * (r + 1) <= x) r += 1;
-  return r;
+  return core::isqrt_newton(x);
 }
 inline i64 clampi(i64 x, i64 lo, i64 hi) {
   return x < lo ? lo : (x > hi ? hi : x);
@@ -638,11 +630,17 @@ void multi_birth::step_once() {
   Mat i_f;
   const Mat xf = x;
   const Mat hf = blk_.rms_fwd(xf, nar.at("g_f"), i_f);
-  Mat logits = int_gemm(hf, T, D, emb, V);  // tied head
-  rdiv_inplace(logits, Q);
+  const i64 qc = contract_Q(c);
+  Mat logits;
+  if (c.precision == 9) {
+    logits = int_gemm(hf, T, D, emb, V);  // tied head
+    rdiv_inplace(logits, Q);
+  } else {
+    logits = core::finalize_rdiv<i64, __int128, core::RoundHalfAway>(
+        core::gemm_acc<i64, __int128>(hf, T, D, emb, V), __int128(qc));
+  }
 
   // ---- loss + CE gradient (boosted)
-  const i64 qc = contract_Q(c);
   const Mat pp = blk_.softmax_rows(logits, T, V, qc);
   i64 loss = 0;
   for (int t = 0; t < T; t++)
@@ -658,10 +656,19 @@ void multi_birth::step_once() {
   // ---- backward
   std::map<std::string, Mat> G;
   // tied head: wh-convention grad wrt emb + dh into the norm
-  Mat g_head = int_gemm_xty(dlogits, T, V, hf, D);
-  rdiv_inplace(g_head, Q);
-  Mat dhf = int_gemm_nt(dlogits, T, V, emb, D);
-  rdiv_inplace(dhf, Q);
+  Mat g_head;
+  Mat dhf;
+  if (c.precision == 9) {
+    g_head = int_gemm_xty(dlogits, T, V, hf, D);
+    rdiv_inplace(g_head, Q);
+    dhf = int_gemm_nt(dlogits, T, V, emb, D);
+    rdiv_inplace(dhf, Q);
+  } else {
+    g_head = core::finalize_rdiv<i64, __int128, core::RoundHalfAway>(
+        core::gemm_xty_acc<i64, __int128>(dlogits, T, V, hf, D), __int128(qc));
+    dhf = core::finalize_rdiv<i64, __int128, core::RoundHalfAway>(
+        core::gemm_nt_acc<i64, __int128>(dlogits, T, V, emb, D), __int128(qc));
+  }
   Mat dx = blk_.rms_bwd(dhf, xf, nar.at("g_f"), i_f, G["g_f"]);
   for (int b = NB - 1; b >= 0; b--) {
     Mat dx0;
@@ -828,11 +835,17 @@ void moe_birth::step_once() {
   Mat i_f;
   const Mat xf = x;
   const Mat hf = blk_.rms_fwd(xf, nar.at("g_f"), i_f);
-  Mat logits = int_gemm(hf, T, D, emb, V);  // tied head
-  rdiv_inplace(logits, Q);
+  const i64 qc = contract_Q(c);
+  Mat logits;
+  if (c.precision == 9) {
+    logits = int_gemm(hf, T, D, emb, V);  // tied head
+    rdiv_inplace(logits, Q);
+  } else {
+    logits = core::finalize_rdiv<i64, __int128, core::RoundHalfAway>(
+        core::gemm_acc<i64, __int128>(hf, T, D, emb, V), __int128(qc));
+  }
 
   // ---- loss + CE gradient (boosted at GB)
-  const i64 qc = contract_Q(c);
   const Mat pp = blk_.softmax_rows(logits, T, V, qc);
   i64 loss = 0;
   for (int t = 0; t < T; t++)
@@ -846,10 +859,19 @@ void moe_birth::step_once() {
 
   // ---- backward
   std::map<std::string, Mat> G;
-  Mat g_head = int_gemm_xty(dlogits, T, V, hf, D);
-  rdiv_inplace(g_head, Q);
-  Mat dhf = int_gemm_nt(dlogits, T, V, emb, D);
-  rdiv_inplace(dhf, Q);
+  Mat g_head;
+  Mat dhf;
+  if (c.precision == 9) {
+    g_head = int_gemm_xty(dlogits, T, V, hf, D);
+    rdiv_inplace(g_head, Q);
+    dhf = int_gemm_nt(dlogits, T, V, emb, D);
+    rdiv_inplace(dhf, Q);
+  } else {
+    g_head = core::finalize_rdiv<i64, __int128, core::RoundHalfAway>(
+        core::gemm_xty_acc<i64, __int128>(dlogits, T, V, hf, D), __int128(qc));
+    dhf = core::finalize_rdiv<i64, __int128, core::RoundHalfAway>(
+        core::gemm_nt_acc<i64, __int128>(dlogits, T, V, emb, D), __int128(qc));
+  }
   Mat dx = blk_.rms_bwd(dhf, xf, nar.at("g_f"), i_f, G["g_f"]);
   for (int b = NB - 1; b >= 0; b--) {
     Mat dx0;
@@ -872,7 +894,13 @@ void moe_birth::step_once() {
   unboosted.reserve(order_.size());
   for (const auto& name : order_) {
     Mat g = std::move(G.at(name));
-    for (auto& v : g) v = rdiv(v, Q * gb);
+    if (c.precision == 9) {
+      for (auto& v : g) v = rdiv(v, Q * gb);
+    } else {
+      const __int128 denom = __int128(qc) * __int128(gb);
+      for (auto& v : g)
+        v = core::narrow<i64>(core::RoundHalfAway::div(__int128(v), denom));
+    }
     unboosted.push_back(std::move(g));
     params.push_back(&w_.at(name));
   }

@@ -60,8 +60,9 @@ std::uint64_t pollard_rho(std::uint64_t n, std::mt19937_64& rng) {
     const std::uint64_t c = rng() % (n - 1) + 1;
     std::uint64_t x = rng() % n, y = x, d = 1;
     auto f = [&](std::uint64_t v) {
-      const std::uint64_t s = mulmod_u64(v, v, n) + c;
-      return s >= n ? s - n : s;
+      const std::uint64_t vv = mulmod_u64(v, v, n);
+      const std::uint64_t s = vv + c;
+      return (s >= n || s < vv) ? s - n : s;
     };
     while (d == 1) {
       x = f(x);
@@ -90,8 +91,8 @@ bool is_prime(std::uint64_t n) {
 
 bool is_prime(const bigint& n, int rounds) {
   if (n < bigint{2}) return false;
-  const bigint one{1}, two{2};
-  if (n == two) return true;
+  const bigint one{1}, two{2}, three{3};
+  if (n == two || n == three) return true;
   if ((n % two).is_zero()) return false;
   const bigint n1 = n - one;
   bigint d = n1;
@@ -148,16 +149,21 @@ std::vector<std::uint64_t> factor(std::uint64_t n) {
 }
 
 std::tuple<bigint, bigint, bigint> ext_gcd(const bigint& a, const bigint& b) {
-  if (b.is_zero()) return {a, bigint{1}, bigint{0}};
+  if (b.is_zero()) {
+    if (a.is_negative()) return {-a, bigint{-1}, bigint{0}};
+    return {a, bigint{1}, bigint{0}};
+  }
   auto [q, r] = bigint::divmod(a, b);
   auto [g, x, y] = ext_gcd(b, r);
   return {g, y, x - q * y};
 }
 
 bigint modinv(const bigint& a, const bigint& m) {
+  if (m.is_zero() || m.is_negative())
+    throw std::domain_error("modinv: modulus must be positive");
   auto [g, x, y] = ext_gcd(a, m);
   (void)y;
-  if (g != bigint{1} && g != bigint{-1})
+  if (g != bigint{1})
     throw std::domain_error("modinv: not coprime");
   bigint r = x % m;
   if (r.is_negative()) r = r + m;
@@ -167,11 +173,15 @@ bigint modinv(const bigint& a, const bigint& m) {
 std::pair<bigint, bigint> crt(
     const std::vector<std::pair<bigint, bigint>>& congruences) {
   if (congruences.empty()) throw std::domain_error("crt: empty input");
+  if (congruences[0].second.is_zero() || congruences[0].second.is_negative())
+    throw std::domain_error("crt: modulus must be positive");
   bigint x = congruences[0].first % congruences[0].second;
   if (x.is_negative()) x = x + congruences[0].second;
   bigint m = congruences[0].second;
   for (std::size_t i = 1; i < congruences.size(); ++i) {
     const auto& [ri, mi] = congruences[i];
+    if (mi.is_zero() || mi.is_negative())
+      throw std::domain_error("crt: modulus must be positive");
     if (gcd(m, mi) != bigint{1})
       throw std::domain_error("crt: moduli not coprime");
     // x' = x + m * ((ri - x) * modinv(m, mi) mod mi)

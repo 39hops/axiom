@@ -102,7 +102,7 @@ double lgamma(double x) {
 }
 
 double gamma_p(double a, double x) {
-  if (!(a > 0.0) || x < 0.0)
+  if (!(a > 0.0) || !(x >= 0.0))
     throw std::domain_error("gamma_p: requires a > 0, x >= 0");
   if (x == 0.0) return 0.0;
   if (x < a + 1.0) return gamma_p_series(a, x);
@@ -110,7 +110,7 @@ double gamma_p(double a, double x) {
 }
 
 double gamma_q(double a, double x) {
-  if (!(a > 0.0) || x < 0.0)
+  if (!(a > 0.0) || !(x >= 0.0))
     throw std::domain_error("gamma_q: requires a > 0, x >= 0");
   if (x == 0.0) return 1.0;
   if (x < a + 1.0) return 1.0 - gamma_p_series(a, x);
@@ -118,14 +118,19 @@ double gamma_q(double a, double x) {
 }
 
 double erf(double x) {
+  if (std::isnan(x)) return x;
   if (x == 0.0) return 0.0;
+  if (x > 30.0) return 1.0;
+  if (x < -30.0) return -1.0;
   const double p = gamma_p(0.5, x * x);
   return x > 0.0 ? p : -p;
 }
 
 double erfc(double x) {
+  if (std::isnan(x)) return x;
   if (x < 0.0) return 2.0 - erfc(-x);
   if (x == 0.0) return 1.0;
+  if (x > 30.0) return 0.0;
   return gamma_q(0.5, x * x);
 }
 
@@ -154,7 +159,7 @@ double log_beta(double a, double b) {
 double beta_inc(double a, double b, double x) {
   if (!(a > 0.0) || !(b > 0.0))
     throw std::domain_error("beta_inc: requires a, b > 0");
-  if (x < 0.0 || x > 1.0)
+  if (!(x >= 0.0 && x <= 1.0))
     throw std::domain_error("beta_inc: requires x in [0,1]");
   if (x == 0.0) return 0.0;
   if (x == 1.0) return 1.0;

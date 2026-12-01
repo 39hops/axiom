@@ -97,12 +97,14 @@ series series::inverse() const {
 }
 
 series series::pow_int(long long e) const {
-  if (e < 0) return inverse().pow_int(-e);
+  const std::uint64_t mag =
+      e < 0 ? (~static_cast<std::uint64_t>(e) + 1u)
+            : static_cast<std::uint64_t>(e);
   series r({kOne}, order());
-  series base = *this;
-  for (; e > 0; e >>= 1) {
-    if (e & 1) r = r * base;
-    base = base * base;
+  series base = e < 0 ? inverse() : *this;
+  for (std::uint64_t k = mag; k > 0; k >>= 1) {
+    if (k & 1u) r = r * base;
+    if (k > 1u) base = base * base;
   }
   return r;
 }

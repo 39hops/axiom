@@ -76,6 +76,9 @@ quad_result integrate(const std::function<double(double)>& f, double a,
 
 quad_result integrate_ts(const std::function<double(double)>& f, double a,
                          double b, double tol, int max_level) {
+  if (a == b) return {0.0, 0.0, 0};
+  const double sign = a < b ? 1.0 : -1.0;
+  if (a > b) std::swap(a, b);
   const double half = 0.5 * (b - a);
   constexpr double kPiHalf = 1.570796326794896619231321691639751442;
   constexpr double kTMax = 4.0;
@@ -102,6 +105,7 @@ quad_result integrate_ts(const std::function<double(double)>& f, double a,
     sum += term(k * h) + term(-k * h);
   double prev = half * h * sum;
 
+  double last_change = 0.0;
   for (int level = 1; level <= max_level; ++level) {
     h *= 0.5;
     // add new nodes at odd multiples of h
@@ -109,11 +113,12 @@ quad_result integrate_ts(const std::function<double(double)>& f, double a,
       sum += term(k * h) + term(-k * h);
     const double cur = half * h * sum;
     const double change = std::abs(cur - prev);
+    last_change = change;
     if (change < tol * std::max(1.0, std::abs(cur)) && level >= 3)
-      return {cur, change, evals};
+      return {sign * cur, change, evals};
     prev = cur;
   }
-  return {prev, std::abs(prev) * 1e-6, evals};
+  return {sign * prev, last_change, evals};
 }
 
 }  // namespace ax::num

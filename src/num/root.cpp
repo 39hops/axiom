@@ -8,10 +8,13 @@ namespace ax::num {
 
 root_result bisect(const std::function<double(double)>& f, double a, double b,
                    double xtol, int max_iter) {
+  if (a > b) std::swap(a, b);
   double fa = f(a), fb = f(b);
+  if (!std::isfinite(fa) || !std::isfinite(fb))
+    throw std::invalid_argument("bisect: non-finite endpoint value");
   if (fa == 0.0) return {a, 0.0, 0, true};
   if (fb == 0.0) return {b, 0.0, 0, true};
-  if (fa * fb > 0.0)
+  if ((fa > 0.0) == (fb > 0.0))
     throw std::invalid_argument("bisect: f(a) and f(b) must differ in sign");
   int i = 0;
   for (; i < max_iter; ++i) {
@@ -19,7 +22,7 @@ root_result bisect(const std::function<double(double)>& f, double a, double b,
     const double fm = f(mid);
     if (fm == 0.0 || 0.5 * (b - a) < xtol)
       return {mid, fm, i + 1, true};
-    if (fa * fm < 0.0) {
+    if ((fa > 0.0) != (fm > 0.0)) {
       b = mid;
       fb = fm;
     } else {
