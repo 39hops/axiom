@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <numbers>
+#include <stdexcept>
 #include <utility>
 
 namespace ax {
@@ -98,9 +99,13 @@ std::vector<std::uint64_t> ntt_convolve(const std::vector<std::uint64_t>& a,
                                         const std::vector<std::uint64_t>& b,
                                         std::uint64_t mod) {
   if (a.empty() || b.empty()) return {};
+  if (mod < 2 || mod >= (1ull << 32))
+    throw std::domain_error("ntt_convolve: modulus must be in [2, 2^32)");
   const std::size_t rs = a.size() + b.size() - 1;
   std::size_t n = 1;
   while (n < rs) n <<= 1;
+  if ((mod - 1) % n != 0)
+    throw std::domain_error("ntt_convolve: transform size does not divide mod - 1");
   std::vector<std::uint64_t> fa(n, 0), fb(n, 0);
   for (std::size_t i = 0; i < a.size(); ++i) fa[i] = a[i] % mod;
   for (std::size_t i = 0; i < b.size(); ++i) fb[i] = b[i] % mod;

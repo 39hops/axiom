@@ -9,6 +9,7 @@
     Cross-checked against ax::core::bigint by property tests. */
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 
 namespace ax::core {
@@ -123,22 +124,38 @@ struct i256 {
     return r;
   }
 
+  /** unsigned magnitude comparison and logical right shift by 1 (safe for INT256_MIN). */
+  static bool lt_u(const i256& a, const i256& b) {
+    for (int i = 3; i >= 0; i--)
+      if (a.l[i] != b.l[i]) return a.l[i] < b.l[i];
+    return false;
+  }
+  static i256 shr_u1(const i256& a) {
+    i256 r;
+    for (int i = 0; i < 4; i++) {
+      r.l[i] = a.l[i] >> 1;
+      if (i + 1 < 4) r.l[i] |= (a.l[i + 1] << 63);
+    }
+    return r;
+  }
+
   /** division truncated toward zero (built-in semantics); shift-
       subtract on magnitudes. d must be nonzero. */
   friend i256 operator/(const i256& a, const i256& b) {
+    if (b == i256(0)) throw std::domain_error("i256: division by zero");
     const bool neg = a.negative() != b.negative();
     i256 ua = a.abs_u();
     const i256 ub = b.abs_u();
     i256 q;
-    if (!(ua < ub)) {
+    if (!lt_u(ua, ub)) {
       int shift = ua.bits() - ub.bits();
       i256 d = ub << shift;
       for (; shift >= 0; shift--) {
-        if (!(ua < d)) {
+        if (!lt_u(ua, d)) {
           ua -= d;
           q.l[shift / 64] |= (1ull << (shift % 64));
         }
-        d = d >> 1;
+        d = shr_u1(d);
       }
     }
     return neg ? -q : q;
@@ -165,11 +182,17 @@ struct i256 {
   explicit operator __int128() const { return to_i128(); }
   explicit operator long long() const {
     const __int128 v = to_i128();
-    return (long long)(v);
+    if (v < std::numeric_limits<long long>::min() ||
+        v > std::numeric_limits<long long>::max())
+      throw std::runtime_error("i256: to_long_long overflow");
+    return static_cast<long long>(v);
   }
   explicit operator long() const {
     const __int128 v = to_i128();
-    return (long)(v);
+    if (v < std::numeric_limits<long>::min() ||
+        v > std::numeric_limits<long>::max())
+      throw std::runtime_error("i256: to_long overflow");
+    return static_cast<long>(v);
   }
 
   __int128 to_i128() const {
