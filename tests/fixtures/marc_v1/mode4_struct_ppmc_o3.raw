@@ -1,0 +1,4 @@
+{"step": 0, "cur": "Integral(21*x**2 + cos(x)**2, x)", "nxt": "7*x**3 + Integral(cos(x)**2, x)"}
+{"step": 1, "cur": "7*x**3 + Integral(cos(x)**2, x)", "nxt": "7*x**3 + x/2 + sin(2*x)/4"}
+{"step": 2, "cur": "7*x**3 + x/2 + sin(2*x)/4", "nxt": "Done(7*x**3 + x/2 + sin(2*x)/4)"}
+{"step": 3, "cur": "Done(7*x**3 + x/2 + sin(2*x)/4)", "nxt": "Verified(\u2200x\in\u211d)"}

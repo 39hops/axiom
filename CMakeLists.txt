@@ -10,6 +10,7 @@ add_library(axiom STATIC
   src/core/rational.cpp
   src/core/nt.cpp
   src/core/fft.cpp
+  src/core/marc.cpp
   src/la/blas.cpp
   src/la/fp32limb.cpp
   src/la/decomp.cpp
@@ -167,3 +168,6 @@ target_link_libraries(axiom-nt-callspan PRIVATE axiom)
 
 add_executable(axiom-nt-chain tools/nt_chain_main.cpp)
 target_link_libraries(axiom-nt-chain PRIVATE axiom)
+
+add_executable(axiom-marc tools/marc_main.cpp)
+target_link_libraries(axiom-marc PRIVATE axiom)

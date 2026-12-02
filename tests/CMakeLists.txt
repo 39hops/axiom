@@ -21,6 +21,7 @@ add_executable(ax_tests
   core/rns_test.cpp
   core/nt_test.cpp
   core/fft_test.cpp
+  core/marc_test.cpp
   la/mat_test.cpp
   la/matmul_test.cpp
   la/fp32limb_test.cpp
