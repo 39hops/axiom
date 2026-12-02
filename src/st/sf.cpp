@@ -1,5 +1,6 @@
 #include <ax/st/sf.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -11,7 +12,37 @@ namespace {
 constexpr double kPi = 3.141592653589793238462643383279502884;
 constexpr double kEps = std::numeric_limits<double>::epsilon();
 constexpr double kTiny = 1e-300;
-constexpr int kMaxIter = 300;
+constexpr int kMaxIter = 10000;
+
+/** Temme uniform asymptotic approximation for P(a, x) and Q(a, x) at large a,
+    avoiding both O(sqrt(a)) series truncation and a*log(x)-x cancellation. */
+void gamma_pq_temme(double a, double x, double& p_out, double& q_out) {
+  const double u = (x - a) / a;
+  double half_eta2 = 0.0;
+  double c0 = 0.0;
+  if (std::abs(u) < 1e-3) {
+    const double u2 = u * u;
+    half_eta2 = u2 * (0.5 - u / 3.0 + u2 / 4.0 - u * u2 / 5.0 + u2 * u2 / 6.0);
+    c0 = -1.0 / 3.0 + u / 12.0 - 2.0 * u2 / 45.0 + u * u2 / 36.0;
+  } else {
+    half_eta2 = u - std::log1p(u);
+    const double eta =
+        (u >= 0.0 ? 1.0 : -1.0) * std::sqrt(2.0 * std::max(0.0, half_eta2));
+    c0 = (eta != 0.0) ? (1.0 / eta - 1.0 / u) : (-1.0 / 3.0);
+  }
+  const double z = (u >= 0.0 ? 1.0 : -1.0) * std::sqrt(std::max(0.0, a * half_eta2));
+  // erfc(z) via small-a gamma_q(0.5, z^2) so there is no recursion at large a.
+  const double erfc_abs = (std::abs(z) > 30.0) ? 0.0 : erfc(std::abs(z));
+  const double corr =
+      std::exp(-a * half_eta2) / std::sqrt(2.0 * kPi * a) * c0;
+  if (z >= 0.0) {
+    q_out = std::clamp(0.5 * erfc_abs + corr, 0.0, 1.0);
+    p_out = 1.0 - q_out;
+  } else {
+    p_out = std::clamp(0.5 * erfc_abs - corr, 0.0, 1.0);
+    q_out = 1.0 - p_out;
+  }
+}
 
 /** Series for P(a,x), converges fast for x < a+1. */
 double gamma_p_series(double a, double x) {
@@ -105,6 +136,11 @@ double gamma_p(double a, double x) {
   if (!(a > 0.0) || !(x >= 0.0))
     throw std::domain_error("gamma_p: requires a > 0, x >= 0");
   if (x == 0.0) return 0.0;
+  if (a >= 1e5) {
+    double p = 0.0, q = 0.0;
+    gamma_pq_temme(a, x, p, q);
+    return p;
+  }
   if (x < a + 1.0) return gamma_p_series(a, x);
   return 1.0 - gamma_q_cf(a, x);
 }
@@ -113,6 +149,11 @@ double gamma_q(double a, double x) {
   if (!(a > 0.0) || !(x >= 0.0))
     throw std::domain_error("gamma_q: requires a > 0, x >= 0");
   if (x == 0.0) return 1.0;
+  if (a >= 1e5) {
+    double p = 0.0, q = 0.0;
+    gamma_pq_temme(a, x, p, q);
+    return q;
+  }
   if (x < a + 1.0) return 1.0 - gamma_p_series(a, x);
   return gamma_q_cf(a, x);
 }

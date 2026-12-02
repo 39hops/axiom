@@ -137,7 +137,7 @@ inline BigV big_sub(const BigV& a, const BigV& b) {  // a >= b
 
 inline std::map<std::string, std::vector<std::int64_t>> parse_axp3(const std::string& b) {
   const auto need = [&](std::size_t off, std::size_t n) {
-    if (off + n > b.size())
+    if (off > b.size() || n > b.size() - off)
       throw std::runtime_error("intbirth: truncated AXP3");
   };
   need(0, 8);
@@ -152,21 +152,28 @@ inline std::map<std::string, std::vector<std::int64_t>> parse_axp3(const std::st
     std::uint16_t nl;
     std::memcpy(&nl, b.data() + off, 2);
     off += 2;
-    need(off, nl + std::size_t(1));
+    need(off, std::size_t(nl) + 1);
     std::string name(b.data() + off, nl);
     off += nl;
     const std::uint8_t nd = std::uint8_t(b[off++]);
-    std::uint64_t numel = 1;
+    std::size_t numel = 1;
     need(off, std::size_t(nd) * 8);
+    const std::size_t max_elems = (b.size() - off - std::size_t(nd) * 8) / 8;
     for (int k = 0; k < nd; k++) {
       std::uint64_t dd;
       std::memcpy(&dd, b.data() + off, 8);
       off += 8;
-      numel *= dd;
+      if (dd == 0) {
+        numel = 0;
+      } else if (numel > 0) {
+        if (dd > max_elems || numel > max_elems / std::size_t(dd))
+          throw std::runtime_error("intbirth: truncated AXP3");
+        numel *= std::size_t(dd);
+      }
     }
     need(off, numel * 8);
     std::vector<std::int64_t> m(numel);
-    std::memcpy(m.data(), b.data() + off, numel * 8);
+    if (numel > 0) std::memcpy(m.data(), b.data() + off, numel * 8);
     off += numel * 8;
     t[name] = std::move(m);
   }

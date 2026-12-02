@@ -7,11 +7,16 @@
     the statement is rational in x and the atoms. Eligibility rule (relay
     2026-08-03-1): no fractional exponents at ring level — sqrt and
     non-integer/symbolic pow exponents outside fn-atoms are fenced out;
-    anything frozen inside an opaque fn argument is eligible. Atom identity
-    is structural identity of the RAW PARSED subterm — canonical() (and its
-    intra-argument sqrt->pow(1/2) merging) is never consulted, so a verdict
-    that leaned on an unsound merge yields a loudly-failing certificate,
-    not a quietly-matching one. Divisions quantify a nonzero hypothesis per
+    anything frozen inside an opaque fn argument is eligible unless it
+    divides by a literal zero. Atom identity is structural identity of the
+    RAW PARSED subterm — canonical() (and its intra-argument sqrt->pow(1/2)
+    merging) is never consulted, so a verdict that leaned on an unsound
+    merge yields a loudly-failing certificate, not a quietly-matching one.
+    When the same function symbol appears at distinct raw argument ASTs
+    that are themselves ring/rational-eligible, it is emitted as an
+    uninterpreted function `(fn_f : ℝ → ... → ℝ)` applied to the raw
+    arguments so Lean's own kernel verifies congruence (`u = v → f u = f v`)
+    without trusting axiom's canonicalizer. Divisions quantify a nonzero hypothesis per
     syntactic denominator and close by
     `ring_nf at *; try field_simp; try ring` — field_simp discharges its
     ≠0 side conditions by SYNTACTIC match against context hypotheses, so

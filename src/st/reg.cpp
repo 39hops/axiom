@@ -122,6 +122,33 @@ glm_result glm_fit(const la::mat& x, const la::vec& y, glm_family family,
   const std::size_t n = d.rows(), p = d.cols();
   if (p == 0) throw std::invalid_argument("glm_fit: no parameters");
   if (n < p) throw std::invalid_argument("glm_fit: need rows >= params");
+  if (max_iter == 0)
+    throw std::invalid_argument("glm_fit: max_iter must be >= 1");
+  if (!(tol > 0.0)) throw std::invalid_argument("glm_fit: tol must be > 0");
+
+  const auto eval_link = [&](const la::vec& b, la::vec& mu_out, la::vec& w_out,
+                             la::mat& xtwx_out) {
+    for (std::size_t i = 0; i < n; ++i) {
+      double eta = 0.0;
+      for (std::size_t j = 0; j < p; ++j) eta += d(i, j) * b[j];
+      if (family == glm_family::logistic) {
+        mu_out[i] = 1.0 / (1.0 + std::exp(-eta));
+        mu_out[i] = std::clamp(mu_out[i], kmu_eps, 1.0 - kmu_eps);
+        w_out[i] = std::max(mu_out[i] * (1.0 - mu_out[i]), kmu_eps);
+      } else {
+        mu_out[i] = std::max(std::exp(std::min(eta, 30.0)), kmu_eps);
+        w_out[i] = mu_out[i];
+      }
+    }
+    for (std::size_t a = 0; a < p; ++a) {
+      for (std::size_t col = a; col < p; ++col) {
+        double s = 0.0;
+        for (std::size_t i = 0; i < n; ++i)
+          s += d(i, a) * w_out[i] * d(i, col);
+        xtwx_out(a, col) = xtwx_out(col, a) = s;
+      }
+    }
+  };
 
   la::vec beta(p, 0.0);
   la::vec mu(n), w(n);
@@ -130,32 +157,15 @@ glm_result glm_fit(const la::mat& x, const la::vec& y, glm_family family,
   la::mat xtwx(p, p);
   while (iter < max_iter) {
     ++iter;
-    // eta, mu, weights under the canonical link
+    eval_link(beta, mu, w, xtwx);
     la::vec z(n);  // working response
     for (std::size_t i = 0; i < n; ++i) {
       double eta = 0.0;
       for (std::size_t j = 0; j < p; ++j) eta += d(i, j) * beta[j];
-      if (family == glm_family::logistic) {
-        mu[i] = 1.0 / (1.0 + std::exp(-eta));
-        mu[i] = std::clamp(mu[i], kmu_eps, 1.0 - kmu_eps);
-        w[i] = std::max(mu[i] * (1.0 - mu[i]), kmu_eps);
-      } else {
-        // clamp eta so mu (and hence X'WX) stays finite; mirrors the
-        // logistic mu clamp. exp(30) ~ 1e13 leaves headroom for the
-        // weighted normal equations.
-        mu[i] = std::max(std::exp(std::min(eta, 30.0)), kmu_eps);
-        w[i] = mu[i];
-      }
       z[i] = eta + (y[i] - mu[i]) / w[i];
     }
-    // normal equations of the weighted least squares step
     la::vec xtwz(p);
     for (std::size_t a = 0; a < p; ++a) {
-      for (std::size_t b = a; b < p; ++b) {
-        double s = 0.0;
-        for (std::size_t i = 0; i < n; ++i) s += d(i, a) * w[i] * d(i, b);
-        xtwx(a, b) = xtwx(b, a) = s;
-      }
       double s = 0.0;
       for (std::size_t i = 0; i < n; ++i) s += d(i, a) * w[i] * z[i];
       xtwz[a] = s;
@@ -172,7 +182,8 @@ glm_result glm_fit(const la::mat& x, const la::vec& y, glm_family family,
     }
   }
 
-  // stderrs from (X'WX)^{-1} at the final iterate
+  // Re-evaluate mu, w, and Fisher information X'WX at the final iterate beta.
+  eval_link(beta, mu, w, xtwx);
   la::vec stderrs(p);
   const la::mat cov = la::inverse(xtwx);
   for (std::size_t j = 0; j < p; ++j) stderrs[j] = std::sqrt(cov(j, j));

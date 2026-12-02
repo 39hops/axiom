@@ -193,10 +193,17 @@ bool eval_at(const expr& e, std::map<std::string, double>& env, double& out) {
   return std::isfinite(out);
 }
 
-/** Conservative first-order IEEE-754 roundoff/cancellation error bound for
-    evaluating e at env. Used by equivalent() to suppress false NOT_EQUIVALENT
-    witnesses under catastrophic cancellation (e.g. sin(x + 1e9) vs expanded
-    angle-addition formula). */
+/** Heuristic first-order IEEE-754 condition/roundoff estimate for evaluating
+    e at env.
+
+    IMPORTANT SCOPE NOTE: This is a first-order linearized floating-point
+    error estimate, NOT certified outward-rounded interval arithmetic (it
+    uses point evaluations and does not bound higher-order Taylor remainders
+    or libm ULP envelopes with directed rounding). In equivalent(), it is
+    used ONLY as a negative-witness screen to suppress false NOT_EQUIVALENT
+    verdicts under catastrophic cancellation (routing ambiguous points to
+    UNDECIDED rather than NOT_EQUIVALENT); it is NEVER used to certify
+    EQUIVALENT, which requires exact algebraic canonicalization to 0. */
 bool eval_with_bound(const expr& e, const std::map<std::string, double>& env,
                      double& val, double& err) {
   constexpr double kEps = 2.220446049250313e-16;
@@ -281,6 +288,21 @@ bool eval_with_bound(const expr& e, const std::map<std::string, double>& env,
         err = std::abs(val) * (ae + 2.0 * kEps);
       } else if (nm == "log") {
         err = (av != 0.0 ? ae / std::abs(av) : 0.0) + std::abs(val) * 2.0 * kEps;
+      } else if (nm == "sqrt") {
+        err = (val > 0.0 ? ae / (2.0 * val) : ae) + std::abs(val) * 2.0 * kEps;
+      } else if (nm == "asin" || nm == "acos") {
+        const double denom = std::sqrt(std::max(1.0 - av * av, kEps));
+        err = ae / denom + std::abs(val) * 4.0 * kEps;
+      } else if (nm == "atan") {
+        err = ae / (1.0 + av * av) + std::abs(val) * 2.0 * kEps;
+      } else if (nm == "sinh" || nm == "cosh") {
+        const double deriv = std::cosh(std::abs(av));
+        err = deriv * ae + std::abs(val) * 4.0 * kEps;
+      } else if (nm == "tanh") {
+        const double sech2 = std::max(0.0, 1.0 - val * val);
+        err = sech2 * ae + std::abs(val) * 2.0 * kEps;
+      } else if (nm == "abs") {
+        err = ae + std::abs(val) * kEps;
       } else {
         err = ae + std::abs(val) * 4.0 * kEps;
       }
