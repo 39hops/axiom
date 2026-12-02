@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   linux-release-debug:
@@ -25,6 +26,22 @@ jobs:
       - name: Test (Debug)
         run: ctest --test-dir build-dbg -j4 --output-on-failure
 
+  linux-clang-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang & Ninja
+        run: sudo apt-get update && sudo apt-get install -y clang ninja-build
+      - name: Configure & build (Clang Release)
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S . -B build-clang -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-clang -j4
+      - name: Test (Clang Release)
+        run: ctest --test-dir build-clang -j4 --output-on-failure
+
   linux-asan-ubsan:
     runs-on: ubuntu-latest
     steps:
@@ -42,7 +59,12 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: ctest --test-dir build-ubsan -j4 --output-on-failure
 
+  # Hosted macOS runners are subject to account concurrency/minute quota
+  # rejections at 0 steps on automated PR/push runs (see run 46678989676);
+  # keep macOS CI available on manual workflow_dispatch while local AppleClang
+  # + Linux GCC/Clang/ASan/UBSan/Python run automatically on every PR/push.
   macos-release:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
@@ -62,13 +84,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install build tools and test-only Python deps
+      - name: Install build tools and Python bridge/test deps
         run: |
           sudo apt-get update && sudo apt-get install -y ninja-build
-          pip install sympy
-      - name: Build axiom-oracle (Release)
+          pip install pybind11 sympy
+      - name: Build axiom-oracle and pybind11 modules (Release)
         run: |
-          cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-rel --target axiom-oracle -j4
+          PYBIND_DIR="$(python3 -m pybind11 --cmakedir)"
+          cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DAXIOM_BUILD_PYTHON=ON -Dpybind11_DIR="${PYBIND_DIR}"
+          cmake --build build-rel --target axiom-oracle axiom_sym intbirth -j4
+      - name: Verify pybind11 bridge provenance and smoke
+        run: |
+          PYTHONPATH=build-rel python3 -c '
+          import axiom_sym, intbirth
+          assert len(axiom_sym.__git_sha__) >= 7
+          assert axiom_sym.__git_sha__ == intbirth.__git_sha__
+          assert axiom_sym.equivalent("(x + 1)**2", "x**2 + 2*x + 1", "x") == "EQUIVALENT"
+          assert axiom_sym.equivalent("0/0", "0", "x") != "EQUIVALENT"
+          print("pybind11 bridge OK:", axiom_sym.__git_sha__)
+          '
       - name: Run independent Python differential oracle checks
         run: python3 tests/differential_oracle.py build-rel/axiom-oracle

@@ -12,8 +12,11 @@
     Trigonometric integrands go through exp(i*p) over Q(i). */
 #include <ax/sym/risch.hpp>
 
+#include <ax/sym/budget.hpp>
 #include <ax/sym/calc.hpp>
 #include <ax/sym/expand.hpp>
+
+#include <cstdlib>
 
 #include <functional>
 #include <map>
@@ -126,6 +129,7 @@ bool ode_solvable(const laurent& P, const laurent& Q) {
     // unknowns y_k, k = degQ-d1 .. 0, resolved from the top equation
     // t = k + d1 (P's leading term dominates y' when d1 >= 1)
     for (long long k = deg(Q) - d1; k >= 0; --k) {
+      check_work_budget();
       const long long t = k + d1;
       qi rhs = at(Q, t) - (rational(ax::bigint(t + 1)) * at(y, t + 1));
       for (long long j = 0; j < d1; ++j)
@@ -134,6 +138,7 @@ bool ode_solvable(const laurent& P, const laurent& Q) {
     }
     // residual equations t = d1-1 .. 0 are the obstruction
     for (long long t = d1 - 1; t >= 0; --t) {
+      check_work_budget();
       qi lhs = rational(ax::bigint(t + 1)) * at(y, t + 1);
       for (long long j = 0; j <= d1; ++j)
         lhs = lhs + at(P, j) * at(y, t - j);
@@ -156,10 +161,12 @@ bool ode_solvable(const laurent& P, const laurent& Q) {
       // pole order M = -mneg - 1; bottom equation fixes y_{mneg+1}
       put(y, mneg + 1, at(Q, mneg) / qi{rational(ax::bigint(mneg + 1)),
                                         rational{}});
-      for (long long t = mneg + 1; t <= -2; ++t)
+      for (long long t = mneg + 1; t <= -2; ++t) {
+        check_work_budget();
         put(y, t + 1,
             (at(Q, t) - c * at(y, t)) /
                 qi{rational(ax::bigint(t + 1)), rational{}});
+      }
       // obstruction at x^-1: Q_{-1} = 0*y_0 + c*y_{-1}
       if (!(at(Q, -1) - c * at(y, -1)).is_zero()) return false;
     }
@@ -241,13 +248,13 @@ std::optional<shape> detect(const expr& f, const expr& x) {
   if (trans) {
     const expr& p = trans->args()[0];
     const auto pl = laurent_of(expand(p), x);
-    if (!pl || pl->empty() || ord(*pl) < 0 || deg(*pl) < 1)
+    if (!pl || pl->empty() || ord(*pl) < 0 || deg(*pl) < 1 || deg(*pl) > 64)
       return std::nullopt;
     const auto ql = laurent_of(expand(q), x);
     if (!ql) return std::nullopt;
     if (!ql->empty() && ord(*ql) < 0 && deg(*pl) >= 2)
       return std::nullopt;  // Laurent q only certified for linear p
-    if (!ql->empty() && ord(*ql) < 0 && ord(*ql) < -64) return std::nullopt;
+    if (!ql->empty() && (ord(*ql) < -64 || deg(*ql) > 64)) return std::nullopt;
     shape s(*trans, p, x);
     // P = p' (exp) or i*p' (trig)
     const bool is_exp = trans->name() == "exp";
@@ -274,7 +281,7 @@ std::optional<shape> detect(const expr& f, const expr& x) {
     long long m = 1;
     if (logpow->is_pow()) {
       const auto mm = as_small_int(logpow->args()[1].value());
-      if (!mm) return std::nullopt;
+      if (!mm || std::llabs(*mm) > 64) return std::nullopt;
       m = *mm;
     }
     const auto ql = laurent_of(expand(q), x);

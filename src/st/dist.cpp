@@ -2,6 +2,7 @@
 #include <ax/st/sf.hpp>
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace ax::st {
@@ -104,7 +105,10 @@ chi2_dist::chi2_dist(double k_) : k(k_) {
 }
 double chi2_dist::pdf(double x) const {
   if (x < 0.0) return 0.0;
-  if (x == 0.0) return k < 2.0 ? 0.0 : (k == 2.0 ? 0.5 : 0.0);
+  if (x == 0.0) {
+    if (k < 2.0) return std::numeric_limits<double>::infinity();
+    return k == 2.0 ? 0.5 : 0.0;
+  }
   const double h = 0.5 * k;
   return std::exp((h - 1.0) * std::log(x) - 0.5 * x - h * std::log(2.0) -
                   sf::lgamma(h));
@@ -130,7 +134,10 @@ f_dist::f_dist(double d1_, double d2_) : d1(d1_), d2(d2_) {
 }
 double f_dist::pdf(double x) const {
   if (x < 0.0) return 0.0;
-  if (x == 0.0) return 0.0;
+  if (x == 0.0) {
+    if (d1 < 2.0) return std::numeric_limits<double>::infinity();
+    return d1 == 2.0 ? 1.0 : 0.0;
+  }
   const double h1 = 0.5 * d1, h2 = 0.5 * d2;
   return std::exp(h1 * std::log(d1 / d2) + (h1 - 1.0) * std::log(x) -
                   (h1 + h2) * std::log1p(d1 * x / d2) - sf::log_beta(h1, h2));
@@ -170,7 +177,10 @@ gamma_dist::gamma_dist(double shape_, double scale_)
 }
 double gamma_dist::pdf(double x) const {
   if (x < 0.0) return 0.0;
-  if (x == 0.0) return 0.0;
+  if (x == 0.0) {
+    if (shape < 1.0) return std::numeric_limits<double>::infinity();
+    return shape == 1.0 ? 1.0 / scale : 0.0;
+  }
   return std::exp((shape - 1.0) * std::log(x) - x / scale -
                   shape * std::log(scale) - sf::lgamma(shape));
 }
@@ -194,7 +204,15 @@ beta_dist::beta_dist(double a_, double b_) : a(a_), b(b_) {
     throw std::invalid_argument("beta_dist: a, b must be > 0");
 }
 double beta_dist::pdf(double x) const {
-  if (x <= 0.0 || x >= 1.0) return 0.0;
+  if (x < 0.0 || x > 1.0) return 0.0;
+  if (x == 0.0) {
+    if (a < 1.0) return std::numeric_limits<double>::infinity();
+    return a == 1.0 ? b : 0.0;
+  }
+  if (x == 1.0) {
+    if (b < 1.0) return std::numeric_limits<double>::infinity();
+    return b == 1.0 ? a : 0.0;
+  }
   return std::exp((a - 1.0) * std::log(x) + (b - 1.0) * std::log1p(-x) -
                   sf::log_beta(a, b));
 }
@@ -304,7 +322,10 @@ weibull_dist::weibull_dist(double k_, double lambda_) : k(k_), lambda(lambda_) {
 }
 double weibull_dist::pdf(double x) const {
   if (x < 0.0) return 0.0;
-  if (x == 0.0) return k < 1.0 ? 0.0 : (k == 1.0 ? 1.0 / lambda : 0.0);
+  if (x == 0.0) {
+    if (k < 1.0) return std::numeric_limits<double>::infinity();
+    return k == 1.0 ? 1.0 / lambda : 0.0;
+  }
   const double z = x / lambda;
   return k / lambda * std::pow(z, k - 1.0) * std::exp(-std::pow(z, k));
 }
@@ -384,14 +405,28 @@ double laplace_dist::var() const { return 2.0 * b * b; }
 
 namespace {
 
-/** Smallest k in [0, hi] with cdf(k) >= p (linear scan; n small in v1). */
+/** Smallest k in [0, hi] with cdf(k) >= p via exponential bracket + bisection. */
 template <typename F>
 int disc_quantile(F cdf, double p, int hi) {
   check_p(p);
-  for (int k = 0;; ++k) {
-    if (cdf(k) >= p) return k;
-    if (hi >= 0 && k >= hi) return hi;
+  if (hi == 0 || cdf(0) >= p) return 0;
+  long long lo = 0;
+  long long upper = 1;
+  const long long max_k =
+      hi >= 0 ? static_cast<long long>(hi)
+              : static_cast<long long>(std::numeric_limits<int>::max());
+  while (upper < max_k && cdf(static_cast<int>(upper)) < p) {
+    lo = upper;
+    upper = (upper > max_k / 2) ? max_k : upper * 2;
   }
+  while (lo + 1 < upper) {
+    const long long mid = lo + (upper - lo) / 2;
+    if (cdf(static_cast<int>(mid)) >= p)
+      upper = mid;
+    else
+      lo = mid;
+  }
+  return static_cast<int>(upper);
 }
 
 double log_choose(double n, double k) {

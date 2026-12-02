@@ -16,6 +16,7 @@
 #include <ax/st/dist.hpp>
 #include <ax/st/htest.hpp>
 #include <ax/st/mcmc.hpp>
+#include <ax/st/reg.hpp>
 #include <ax/st/sf.hpp>
 #include <ax/sym/calc.hpp>
 #include <ax/sym/expr.hpp>
@@ -24,6 +25,7 @@
 #include <ax/sym/poly.hpp>
 #include <ax/sym/print.hpp>
 #include <ax/sym/print_lean.hpp>
+#include <ax/sym/risch.hpp>
 #include <ax/sym/series.hpp>
 #include <ax/sym/solve.hpp>
 
@@ -305,6 +307,71 @@ TEST(AuditNumStats, OdeEmptyAndBackwardAndCholeskyNan) {
   ax::la::mat rect(2, 3);
   EXPECT_THROW((void)ax::la::cholesky_solve(rect, ax::la::vec({1.0, 1.0})),
                std::invalid_argument);
+}
+
+TEST(AuditLean, UninterpretedFnCongruenceAndUnsoundMergeStaysOpaque) {
+  const expr x = expr::symbol("x");
+  const auto c = ax::sym::to_lean(
+      "sin(log(3*x + 4*x**2 + 3))", "sin(log(4*x**2 + 3*x + 3))", x);
+  ASSERT_TRUE(c.eligible);
+  EXPECT_FALSE(c.reflexive);
+  EXPECT_EQ(c.tactic, "ring_nf");
+  EXPECT_NE(c.statement.find("(fn_sin : ℝ → ℝ)"), std::string::npos)
+      << c.statement;
+  EXPECT_NE(c.statement.find("(fn_log : ℝ → ℝ)"), std::string::npos)
+      << c.statement;
+
+  // Unsound radical argument must NOT lift to uninterpreted congruence:
+  const auto u = ax::sym::to_lean("sin(sqrt(x)*sqrt(x))", "sin(x)", x);
+  ASSERT_TRUE(u.eligible);
+  EXPECT_EQ(u.atoms.size(), 2u);
+  EXPECT_EQ(u.statement.find("fn_sin"), std::string::npos) << u.statement;
+
+  // Literal zero denominator inside opaque fn is rejected:
+  EXPECT_FALSE(ax::sym::to_lean("sin(1/0)", "sin(1/0)", x).eligible);
+}
+
+TEST(AuditNumStats, GlmFinalFisherAndBoundaryPdfsAndFastDiscQuantile) {
+  ax::la::mat X(4, 1);
+  X(0, 0) = -2.0;
+  X(1, 0) = -1.0;
+  X(2, 0) = 1.0;
+  X(3, 0) = 2.0;
+  const ax::la::vec y({0.0, 0.0, 1.0, 1.0});
+  EXPECT_THROW((void)ax::st::glm_fit(X, y, ax::st::glm_family::logistic, true, 0),
+               std::invalid_argument);
+  const auto r1 =
+      ax::st::glm_fit(X, y, ax::st::glm_family::logistic, true, 1, 1e-9);
+  // At beta_0 = 0, logistic deviance on n=4 is 4*ln(2) ≈ 2.7725887; after 1
+  // IRLS step, deviance at beta_1 must be strictly smaller than 4*ln(2).
+  EXPECT_LT(r1.deviance, 4.0 * std::log(2.0) - 0.5);
+
+  EXPECT_TRUE(std::isinf(ax::st::chi2_dist(1.0).pdf(0.0)));
+  EXPECT_DOUBLE_EQ(ax::st::f_dist(2.0, 5.0).pdf(0.0), 1.0);
+  EXPECT_DOUBLE_EQ(ax::st::gamma_dist(1.0, 2.0).pdf(0.0), 0.5);
+  EXPECT_DOUBLE_EQ(ax::st::beta_dist(1.0, 3.0).pdf(0.0), 3.0);
+  EXPECT_DOUBLE_EQ(ax::st::beta_dist(2.0, 1.0).pdf(1.0), 2.0);
+
+  const int q = ax::st::poisson_dist(1e8).quantile(0.5);
+  EXPECT_NEAR(static_cast<double>(q), 1e8, 50.0);
+}
+
+TEST(AuditSym, RischDegreeCapAndParseAxp3Overflow) {
+  const expr hi = parse("Integral(x**500 * exp(x), x)");
+  EXPECT_FALSE(ax::sym::risch_certify(hi).dead);
+
+  // Crafted AXP3 with 2 dimensions of 2^33 (product wraps uint64_t to 0 if unchecked).
+  std::string blob("AXP3", 4);
+  const std::uint32_t cnt = 1;
+  blob.append(reinterpret_cast<const char*>(&cnt), 4);
+  const std::uint16_t nl = 1;
+  blob.append(reinterpret_cast<const char*>(&nl), 2);
+  blob.push_back('w');
+  blob.push_back(static_cast<char>(2));  // nd = 2
+  const std::uint64_t huge_dim = 1ULL << 33;
+  blob.append(reinterpret_cast<const char*>(&huge_dim), 8);
+  blob.append(reinterpret_cast<const char*>(&huge_dim), 8);
+  EXPECT_THROW((void)ax::nn::ib::core::parse_axp3(blob), std::runtime_error);
 }
 
 }  // namespace

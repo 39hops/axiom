@@ -297,11 +297,115 @@ std::string raw_sstr(const rptr& n) {
 
 // ------------------------------------------------ typed eligibility & walk
 
+bool has_zero_denom_anywhere(const rptr& n) {
+  if (!n) return false;
+  if (n->k == rkind::div && is_zero_literal(n->ch[1])) return true;
+  if (n->k == rkind::pow) {
+    const raw_int_exp ex = as_raw_int_exp(n->ch[1]);
+    if (ex.ok && ex.neg && is_zero_literal(n->ch[0])) return true;
+  }
+  for (const rptr& c : n->ch)
+    if (has_zero_denom_anywhere(c)) return true;
+  return false;
+}
+
+bool is_fenced_fn_name(std::string_view name) {
+  return name == "sqrt" || name == "Integral" || name == "Derivative" ||
+         name == "Subs" || name == "Eq";
+}
+
+bool is_ufn_expandable(const rptr& n) {
+  if (!n) return false;
+  switch (n->k) {
+    case rkind::num:
+      return n->text.find('.') == std::string::npos;
+    case rkind::sym:
+      return n->text != "oo" && n->text != "zoo" && n->text != "nan" &&
+             n->text != "I";
+    case rkind::fn:
+      if (n->ch.empty() || is_fenced_fn_name(n->text)) return false;
+      for (const rptr& c : n->ch)
+        if (!is_ufn_expandable(c)) return false;
+      return true;
+    case rkind::neg:
+      return is_ufn_expandable(n->ch[0]);
+    case rkind::add:
+    case rkind::sub:
+    case rkind::mul:
+      return is_ufn_expandable(n->ch[0]) && is_ufn_expandable(n->ch[1]);
+    case rkind::div:
+      return !is_zero_literal(n->ch[1]) && is_ufn_expandable(n->ch[0]) &&
+             is_ufn_expandable(n->ch[1]);
+    case rkind::pow: {
+      const raw_int_exp ex = as_raw_int_exp(n->ch[1]);
+      if (!ex.ok) return false;
+      if (ex.neg && is_zero_literal(n->ch[0])) return false;
+      return is_ufn_expandable(n->ch[0]);
+    }
+  }
+  return false;
+}
+
+using fn_sig = std::pair<std::string, std::size_t>;
+
+void collect_visible_fns(const rptr& n, const std::set<fn_sig>& lifted,
+                         std::vector<rptr>& out) {
+  if (!n) return;
+  if (n->k == rkind::fn) {
+    out.push_back(n);
+    if (lifted.count({n->text, n->ch.size()}) != 0) {
+      for (const rptr& c : n->ch) collect_visible_fns(c, lifted, out);
+    }
+    return;
+  }
+  for (const rptr& c : n->ch) collect_visible_fns(c, lifted, out);
+}
+
+std::set<fn_sig> compute_lifted_ufns(const rptr& lhs, const rptr& rhs) {
+  std::set<fn_sig> lifted;
+  for (;;) {
+    std::vector<rptr> fns;
+    collect_visible_fns(lhs, lifted, fns);
+    collect_visible_fns(rhs, lifted, fns);
+    bool added = false;
+    for (std::size_t i = 0; i < fns.size(); ++i) {
+      const fn_sig sig{fns[i]->text, fns[i]->ch.size()};
+      if (lifted.count(sig) != 0 || sig.second == 0 ||
+          is_fenced_fn_name(sig.first))
+        continue;
+      bool all_expandable = true;
+      bool has_distinct_ast = false;
+      for (const rptr& m : fns) {
+        if (m->text != sig.first || m->ch.size() != sig.second) continue;
+        if (!is_ufn_expandable(m)) {
+          all_expandable = false;
+          break;
+        }
+        if (!rnode_eq(fns[i], m)) has_distinct_ast = true;
+      }
+      if (all_expandable && has_distinct_ast) {
+        lifted.insert(sig);
+        added = true;
+      }
+    }
+    if (!added) break;
+  }
+  return lifted;
+}
+
 struct raw_walk {
-  std::vector<rptr> atoms;     // distinct opaque fn subterms
+  std::set<fn_sig> lifted;
+  std::vector<fn_sig> ufns;    // distinct lifted uninterpreted fn signatures
+  std::vector<rptr> atoms;     // distinct opaque scalar fn subterms
   std::vector<rptr> dens;      // distinct symbolic denominators
   std::set<std::string> syms;  // raw free symbol names
   bool eligible = true;
+
+  void add_ufn(const fn_sig& sig) {
+    for (const fn_sig& ex : ufns)
+      if (ex == sig) return;
+    ufns.push_back(sig);
+  }
 
   int atom_index(const rptr& n) {
     for (std::size_t i = 0; i < atoms.size(); ++i)
@@ -339,15 +443,21 @@ struct raw_walk {
         }
         syms.insert(n->text);
         return;
-      case rkind::fn:
-        if (n->text == "sqrt" || n->text == "Integral" ||
-            n->text == "Derivative" || n->text == "Subs" || n->text == "Eq") {
+      case rkind::fn: {
+        if (is_fenced_fn_name(n->text) || has_zero_denom_anywhere(n)) {
           eligible = false;
+          return;
+        }
+        const fn_sig sig{n->text, n->ch.size()};
+        if (lifted.count(sig) != 0) {
+          add_ufn(sig);
+          for (const rptr& c : n->ch) visit(c);
           return;
         }
         atom_index(n);
         collect_free_syms(n);
         return;
+      }
       case rkind::neg:
         visit(n->ch[0]);
         return;
@@ -393,11 +503,18 @@ enum prec { p_add = 0, p_mul = 1, p_pow = 2, p_atom = 3 };
 struct raw_printer {
   const raw_walk& w;
   const std::vector<std::string>& names;
+  const std::vector<std::string>& fnames;
 
   std::string atom_name(const rptr& n) const {
     for (std::size_t i = 0; i < w.atoms.size(); ++i)
       if (rnode_eq(w.atoms[i], n)) return names[i];
     throw std::logic_error("print_lean: unregistered atom");
+  }
+
+  std::string ufn_name(const fn_sig& sig) const {
+    for (std::size_t i = 0; i < w.ufns.size(); ++i)
+      if (w.ufns[i] == sig) return fnames[i];
+    throw std::logic_error("print_lean: unregistered ufn");
   }
 
   static std::string wrap(const std::string& s, prec have, prec need) {
@@ -410,8 +527,15 @@ struct raw_printer {
         return n->text;
       case rkind::sym:
         return lean_ident(n->text);
-      case rkind::fn:
+      case rkind::fn: {
+        const fn_sig sig{n->text, n->ch.size()};
+        if (w.lifted.count(sig) != 0) {
+          std::string app = ufn_name(sig);
+          for (const rptr& c : n->ch) app += " (" + print(c, p_add) + ")";
+          return wrap(app, p_mul, need);
+        }
         return atom_name(n);
+      }
       case rkind::neg:
         return wrap("-" + print(n->ch[0], p_pow), p_add, need);
       case rkind::add:
@@ -470,6 +594,7 @@ lean_cert to_lean(const std::string& lhs_raw, const std::string& rhs_raw,
     return c;  // unparseable -> ineligible
   }
   raw_walk w;
+  w.lifted = compute_lifted_ufns(lhs, rhs);
   w.visit(lhs);
   w.visit(rhs);
   if (!w.eligible) return c;
@@ -478,16 +603,36 @@ lean_cert to_lean(const std::string& lhs_raw, const std::string& rhs_raw,
   const std::vector<std::string> anames =
       choose_names(used_syms, w.atoms.size(), {"a", "u", "w", "ax_"});
   for (const std::string& n : anames) used_syms.insert(n);
+  std::vector<std::string> fnames;
+  fnames.reserve(w.ufns.size());
+  for (const fn_sig& sig : w.ufns) {
+    std::string cand = "fn_" + sig.first;
+    if (sig.second != 1) cand += "_" + std::to_string(sig.second);
+    int suffix = 1;
+    while (used_syms.count(cand) != 0 || is_lean_keyword(cand)) {
+      cand = "fn_" + sig.first + "_" + std::to_string(suffix++);
+    }
+    used_syms.insert(cand);
+    fnames.push_back(std::move(cand));
+  }
   const std::vector<std::string> hnames =
       choose_names(used_syms, w.dens.size(), {"h", "hd", "hz", "hnz_"});
 
-  const raw_printer pr{w, anames};
+  const raw_printer pr{w, anames, fnames};
 
   std::string vars;
   for (const std::string& n : anames) vars += (vars.empty() ? "" : " ") + n;
   for (const std::string& s : w.syms)
     vars += (vars.empty() ? "" : " ") + lean_ident(s);
   if (vars.empty()) vars = "x";  // constant identity; bind x anyway
+
+  std::string fn_binders;
+  for (std::size_t i = 0; i < w.ufns.size(); ++i) {
+    std::string ftype;
+    for (std::size_t a = 0; a < w.ufns[i].second; ++a) ftype += "ℝ → ";
+    ftype += "ℝ";
+    fn_binders += " (" + fnames[i] + " : " + ftype + ")";
+  }
 
   std::string hyps;
   for (std::size_t i = 0; i < w.dens.size(); ++i)
@@ -496,11 +641,12 @@ lean_cert to_lean(const std::string& lhs_raw, const std::string& rhs_raw,
   const std::string lhs_p = pr.print(lhs, p_add);
   const std::string rhs_p = pr.print(rhs, p_add);
   c.reflexive = (lhs_p == rhs_p);
-  c.tactic = c.reflexive ? "rfl"
-             : w.dens.empty() ? "ring"
-                              : "ring_nf at *; try field_simp; try ring";
-  c.statement = "example (" + vars + " : ℝ)" + hyps + " : " + lhs_p +
-                " = " + rhs_p + " := by " + c.tactic;
+  c.tactic = c.reflexive   ? "rfl"
+             : !w.dens.empty() ? "ring_nf at *; try field_simp; try ring"
+             : !w.ufns.empty() ? "ring_nf"
+                               : "ring";
+  c.statement = "example (" + vars + " : ℝ)" + fn_binders + hyps + " : " +
+                lhs_p + " = " + rhs_p + " := by " + c.tactic;
   c.eligible = true;
   for (std::size_t i = 0; i < w.atoms.size(); ++i)
     c.atoms.emplace_back(anames[i], raw_sstr(w.atoms[i]));
