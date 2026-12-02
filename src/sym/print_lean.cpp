@@ -579,6 +579,16 @@ std::vector<std::string> choose_names(const std::set<std::string>& used,
   throw std::runtime_error("print_lean: identifier namespace exhausted");
 }
 
+static constexpr std::string_view kDivClearTactic =
+    "(repeat simp (disch := with_reducible_and_instances repeat' "
+    "(first | assumption | refine mul_ne_zero ?_ ?_ | refine pow_ne_zero _ ?_ "
+    "| refine neg_ne_zero.mpr ?_ | exact one_ne_zero | apply NeZero.ne "
+    "| exact And.left ‹_› | exact And.right ‹_›)) only "
+    "[← neg_div, div_pow, div_div, div_div_eq_mul_div, div_mul_eq_mul_div, "
+    "← mul_div_assoc, div_add_div, div_add', add_div', div_sub_div, div_sub', "
+    "sub_div', div_self, div_ne_zero_iff, div_eq_div_iff, div_eq_iff, "
+    "eq_div_iff] at *); try ring_nf";
+
 }  // namespace
 
 lean_cert to_lean(const std::string& lhs_raw, const std::string& rhs_raw,
@@ -641,8 +651,8 @@ lean_cert to_lean(const std::string& lhs_raw, const std::string& rhs_raw,
   const std::string lhs_p = pr.print(lhs, p_add);
   const std::string rhs_p = pr.print(rhs, p_add);
   c.reflexive = (lhs_p == rhs_p);
-  c.tactic = c.reflexive   ? "rfl"
-             : !w.dens.empty() ? "ring_nf at *; try field_simp; try ring"
+  c.tactic = c.reflexive       ? "rfl"
+             : !w.dens.empty() ? std::string(kDivClearTactic)
              : !w.ufns.empty() ? "ring_nf"
                                : "ring";
   c.statement = "example (" + vars + " : ℝ)" + fn_binders + hyps + " : " +

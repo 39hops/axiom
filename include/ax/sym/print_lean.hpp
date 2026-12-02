@@ -17,14 +17,11 @@
     uninterpreted function `(fn_f : ℝ → ... → ℝ)` applied to the raw
     arguments so Lean's own kernel verifies congruence (`u = v → f u = f v`)
     without trusting axiom's canonicalizer. Divisions quantify a nonzero hypothesis per
-    syntactic denominator and close by
-    `ring_nf at *; try field_simp; try ring` — field_simp discharges its
-    ≠0 side conditions by SYNTACTIC match against context hypotheses, so
-    hypothesis and denominator must share a normal form; the ring_nf
-    prelude provides it (17/28 of the kernel-sample underpowered class
-    close this way, 0/50 regressions). The `try`s keep partial closure
-    from erroring "no goals" (relay 2026-08-05-1 both directions). Rows
-    whose printed sides are byte-identical close by rfl and are flagged
+    syntactic denominator and close by fraction-bubbling `simp` (clearing all
+    divisions over `ℝ` directly from the emitted syntactic hypotheses under
+    `with_reducible_and_instances`, avoiding `field_simp` normal-form/atom-order
+    mismatches and missing backward factor-dischargers) followed by `try ring_nf`.
+    Rows whose printed sides are byte-identical close by rfl and are flagged
     reflexive. */
 #include <ax/sym/expr.hpp>
 
@@ -46,7 +43,7 @@ struct lean_cert {
       (relay 2026-08-05-1) — filter on this before training/reward use. */
   bool reflexive = false;
   std::string statement;  // full `example ... := by <tactic>` line
-  std::string tactic;     // "rfl", "ring" or "ring_nf at *; try field_simp; try ring"
+  std::string tactic;     // "rfl", "ring", "ring_nf", or division-clearing simp + ring_nf
   std::string lhs;        // sstr of the parsed lhs (sidecar provenance)
   std::string rhs;
   /** atom name -> sstr of the generalized subterm, first-appearance order. */

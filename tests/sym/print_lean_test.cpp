@@ -71,13 +71,15 @@ TEST(LeanCert, SqrtInsideFnArgumentIsFrozenAndEligible) {
 
 // -------------------------------------------------------------- divisions
 
-TEST(LeanCert, DivisionEmitsNonzeroHypothesesAndFieldSimp) {
+TEST(LeanCert, DivisionEmitsNonzeroHypothesesAndFractionClear) {
   const lean_cert c = to_lean("(x**2 - 1)/(x - 1)", "x + 1", x);
   ASSERT_TRUE(c.eligible);
-  EXPECT_EQ(c.tactic, "ring_nf at *; try field_simp; try ring");
+  EXPECT_NE(c.tactic.find("div_eq_div_iff"), std::string::npos);
+  EXPECT_NE(c.tactic.find("try ring_nf"), std::string::npos);
   EXPECT_EQ(c.statement,
             "example (x : ℝ) (h1 : x - 1 ≠ 0) : "
-            "(x^2 - 1)/(x - 1) = x + 1 := by ring_nf at *; try field_simp; try ring");
+            "(x^2 - 1)/(x - 1) = x + 1 := by " +
+                c.tactic);
 }
 
 TEST(LeanCert, NumericDenominatorNeedsNoHypothesis) {
@@ -108,11 +110,24 @@ TEST(LeanCert, ReflexiveAfterMergeNormalizationIsRfl) {
   EXPECT_EQ(c.tactic, "rfl");
 }
 
-TEST(LeanCert, DivisionTactisSoftenedToTryRing) {
+TEST(LeanCert, DivisionTacticSoftenedToTryRingNf) {
   const lean_cert c = to_lean("(x**2 - 1)/(x - 1)", "x + 1", x);
   ASSERT_TRUE(c.eligible);
   EXPECT_FALSE(c.reflexive);
-  EXPECT_EQ(c.tactic, "ring_nf at *; try field_simp; try ring");
+  EXPECT_NE(c.tactic.find("with_reducible_and_instances"), std::string::npos);
+  EXPECT_NE(c.tactic.find("try ring_nf"), std::string::npos);
+}
+
+TEST(LeanCert, DivisionPreservesExactPropositionWithoutAddingFactorHypotheses) {
+  // e9317 pattern: x^2 - 3*x and x - 3 stay exact raw hypotheses; no extra x != 0
+  // hypothesis is injected to weaken the theorem statement.
+  const lean_cert c = to_lean(
+      "1/(x - 3) - 1/(x**2 - 3*x)", "(x - 1)/(x**2 - 3*x)", x);
+  ASSERT_TRUE(c.eligible);
+  EXPECT_FALSE(c.reflexive);
+  EXPECT_NE(c.statement.find("(h1 : x - 3 ≠ 0)"), std::string::npos);
+  EXPECT_NE(c.statement.find("(h2 : x^2 - 3*x ≠ 0)"), std::string::npos);
+  EXPECT_EQ(c.statement.find("h3"), std::string::npos);
 }
 
 TEST(LeanCert, NonReflexiveRingRowIsUnflagged) {
