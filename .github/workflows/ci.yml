@@ -96,13 +96,6 @@ jobs:
           cmake --build build-rel --target axiom-oracle axiom_sym intbirth -j4
       - name: Verify pybind11 bridge provenance and smoke
         run: |
-          PYTHONPATH=build-rel python3 -c '
-          import axiom_sym, intbirth
-          assert len(axiom_sym.GIT_SHA) >= 7
-          assert axiom_sym.GIT_SHA == intbirth.GIT_SHA
-          assert axiom_sym.equivalent("(x + 1)**2", "x**2 + 2*x + 1", "x") == "EQUIVALENT"
-          assert axiom_sym.equivalent("0/0", "0", "x") != "EQUIVALENT"
-          print("pybind11 bridge OK:", axiom_sym.GIT_SHA)
-          '
+          PYTHONPATH=build-rel python3 -c "import axiom_sym, intbirth; assert len(axiom_sym.GIT_SHA) >= 7 and axiom_sym.GIT_SHA == intbirth.GIT_SHA; assert axiom_sym.equivalent(axiom_sym.parse_sstr('(x + 1)**2'), axiom_sym.parse_sstr('x**2 + 2*x + 1'), 'x') == 'EQUIVALENT'; assert axiom_sym.equivalent(axiom_sym.parse_sstr('0/0'), axiom_sym.parse_sstr('0'), 'x') != 'EQUIVALENT'; c = axiom_sym.to_lean('sin(log(3*x + 4*x**2 + 3))', 'sin(log(4*x**2 + 3*x + 3))', 'x'); assert c.eligible and not c.reflexive and 'fn_sin' in c.statement; print('pybind11 bridge OK:', axiom_sym.GIT_SHA)"
       - name: Run independent Python differential oracle checks
         run: python3 tests/differential_oracle.py build-rel/axiom-oracle
