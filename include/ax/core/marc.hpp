@@ -1,13 +1,22 @@
 #pragma once
-/** @file marc.hpp Standalone STL-only MARC v1 lossless mathematical archive codec.
+/** @file marc.hpp Standalone STL-only MARC lossless mathematical archive codec.
  *
- * Implements the exact MARC v1 binary format and 32-bit integer Witten-Neal-Cleary
- * arithmetic coding primitives (Modes 0..4), with zero floating-point operations
- * in the entropy coder and byte-for-byte cross-language encoded parity with
- * `llmopt/archive.py`.
+ * Implements:
+ *  - MARC v1 single-frame binary format and 32-bit integer Witten-Neal-Cleary
+ *    arithmetic coding primitives (Modes 0..4, 100% byte-identical with
+ *    `llmopt/archive.py` golden fixtures),
+ *  - Mode 5 (`kSyntaxRewritePpmc`): cross-grammar AST/Lean homomorphism
+ *    projection, 255-entry multi-row cell history, and 64 KiB long-distance
+ *    columnar subtree dictionary (`0x06`),
+ *  - MARB v1 (`kStreamMagic = "MARB"`): bounded-memory streaming multi-block
+ *    container supporting `uint64_t` (`> 4 GiB`) inputs, per-block & full-stream
+ *    IEEE 802.3 CRC-32 integrity checks, O(N) high-entropy incompressible bailout,
+ *    independent random-access block decoding, and deterministic multi-threaded
+ *    parallel block compression/decompression (`std::jthread`).
  */
 #include <cstddef>
 #include <cstdint>
+#include <iosfwd>
 #include <span>
 #include <string>
 #include <string_view>
@@ -17,6 +26,8 @@
 namespace ax::marc {
 
 inline constexpr std::string_view kMagic = "MARC";
+inline constexpr std::string_view kStreamMagic = "MARB";
+inline constexpr std::uint8_t kStreamVersion = 1;
 inline constexpr std::uint32_t kPrecision = 32;
 inline constexpr std::uint64_t kFull = 1ULL << kPrecision;
 inline constexpr std::uint64_t kHalf = kFull >> 1;
@@ -25,6 +36,9 @@ inline constexpr std::uint64_t kThreeQuarter = kHalf + kQuarter;
 inline constexpr std::uint64_t kMask = kFull - 1;
 inline constexpr std::uint32_t kMaxTotalFreq = 1U << 20;
 inline constexpr std::size_t kDefaultMaxOutputBytes = 256ULL * 1024 * 1024;
+inline constexpr std::uint64_t kDefaultMaxStreamOutputBytes = 16ULL * 1024 * 1024 * 1024;
+inline constexpr std::uint32_t kDefaultStreamBlockBytes = 256U * 1024U;
+inline constexpr std::uint64_t kUnknownStreamSize = 0xFFFFFFFFFFFFFFFFULL;
 
 enum class Mode : std::uint8_t {
   kRawPassthrough = 0,
@@ -32,6 +46,7 @@ enum class Mode : std::uint8_t {
   kMathAtomLaplace = 2,
   kMathAtomPpmc = 3,
   kStructRewritePpmc = 4,
+  kSyntaxRewritePpmc = 5,
 };
 
 // ------------------------------ MSB-first bit stream & 32-bit arithmetic coder
@@ -134,7 +149,8 @@ class BijectiveMathTokenizer {
   explicit BijectiveMathTokenizer(std::vector<std::vector<std::uint8_t>> atoms);
 
   static BijectiveMathTokenizer mine(std::span<const std::uint8_t> stream,
-                                     std::size_t max_atoms = 96);
+                                     std::size_t max_atoms = 96,
+                                     bool allow_mode5_escapes = false);
 
   std::vector<std::uint8_t> serialize_dict() const;
   static std::pair<BijectiveMathTokenizer, std::size_t> deserialize_dict(
@@ -157,7 +173,7 @@ class BijectiveMathTokenizer {
   std::vector<BucketEntry> by_first_[256];
 };
 
-// -------------------------------------------------------- Public MARC v1 API
+// -------------------------------------------- Public Single-Frame & Stream API
 
 struct MarcMeta {
   std::string mode;
@@ -178,16 +194,79 @@ struct MarcMeta {
   double encode_s = 0.0;
 };
 
+struct StreamOptions {
+  Mode mode = Mode::kSyntaxRewritePpmc;
+  std::uint8_t order = 3;
+  std::uint32_t block_bytes = kDefaultStreamBlockBytes;
+  std::size_t threads = 1;
+  bool allow_passthrough = true;
+  bool newline_align = true;
+  bool high_entropy_bailout = true;
+  std::size_t max_trie_nodes = 65536;
+};
+
+struct StreamBlockInfo {
+  std::size_t index = 0;
+  std::uint64_t raw_offset = 0;
+  std::size_t archive_payload_offset = 0;
+  std::uint32_t raw_len = 0;
+  std::uint32_t comp_len = 0;
+  std::uint32_t raw_crc32 = 0;
+  std::uint8_t inner_mode = 0;
+};
+
+struct StreamMeta {
+  std::string mode;
+  std::uint64_t raw_bytes = 0;
+  std::uint64_t archive_bytes = 0;
+  std::size_t blocks = 0;
+  std::size_t passthrough_blocks = 0;
+  std::uint32_t stream_crc32 = 0;
+  double bpb_total = 0.0;
+  double ratio_vs_raw = 0.0;
+  double encode_s = 0.0;
+};
+
 std::pair<std::vector<std::uint8_t>, MarcMeta> compress_marc(
     std::span<const std::uint8_t> raw,
     Mode mode = Mode::kStructRewritePpmc,
     std::uint8_t order = 3,
-    bool allow_passthrough = true);
+    bool allow_passthrough = true,
+    std::size_t max_trie_nodes = 0,
+    bool high_entropy_bailout = false);
 
 std::vector<std::uint8_t> decompress_marc(
     std::span<const std::uint8_t> archive,
     std::size_t max_output_bytes = kDefaultMaxOutputBytes);
 
+StreamMeta compress_marc_stream(
+    std::istream& in,
+    std::ostream& out,
+    const StreamOptions& opts = {},
+    std::uint64_t declared_raw_bytes = kUnknownStreamSize);
+
+std::uint64_t decompress_marc_stream(
+    std::istream& in,
+    std::ostream& out,
+    std::size_t threads = 1,
+    std::uint64_t max_output_bytes = kDefaultMaxStreamOutputBytes);
+
+std::pair<std::vector<std::uint8_t>, StreamMeta> compress_marc_framed(
+    std::span<const std::uint8_t> raw,
+    const StreamOptions& opts = {});
+
+std::vector<StreamBlockInfo> inspect_marc_stream_blocks(
+    std::span<const std::uint8_t> archive);
+
+std::vector<std::uint8_t> decompress_marc_stream_block(
+    std::span<const std::uint8_t> archive,
+    std::size_t block_index);
+
+std::uint32_t crc32_ieee(std::span<const std::uint8_t> data,
+                         std::uint32_t seed_crc = 0) noexcept;
+std::uint32_t crc32_combine(std::uint32_t crc1,
+                            std::uint32_t crc2,
+                            std::uint64_t len2) noexcept;
 std::string sha256_hex(std::span<const std::uint8_t> data);
 
 }  // namespace ax::marc

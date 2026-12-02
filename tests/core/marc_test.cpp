@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -228,6 +229,162 @@ TEST(MarcTest, CrossLanguagePythonGoldenFixturesExactParity) {
         ax::marc::compress_marc(raw, sp.mode, sp.order, sp.allow_passthrough);
     EXPECT_EQ(cpp_marc, py_marc) << "Encoded byte parity mismatch on " << sp.name;
   }
+}
+
+TEST(MarcTest, Crc32IeeeVectorsAndAlgebraicCombine) {
+  EXPECT_EQ(ax::marc::crc32_ieee({}), 0U);
+  const auto check_vec = to_bytes("123456789");
+  EXPECT_EQ(ax::marc::crc32_ieee(check_vec), 0xCBF43926U);
+
+  std::vector<std::uint8_t> buf(70000);
+  for (std::size_t i = 0; i < buf.size(); ++i) {
+    buf[i] = static_cast<std::uint8_t>((i * 131U + 17U) & 0xFFU);
+  }
+  const std::uint32_t full_crc = ax::marc::crc32_ieee(buf);
+  for (std::size_t split : {std::size_t{0}, std::size_t{1}, std::size_t{7},
+                            std::size_t{1024}, std::size_t{65537}, buf.size()}) {
+    const auto a = std::span<const std::uint8_t>(buf).subspan(0, split);
+    const auto b = std::span<const std::uint8_t>(buf).subspan(split);
+    const std::uint32_t c1 = ax::marc::crc32_ieee(a);
+    const std::uint32_t c2 = ax::marc::crc32_ieee(b);
+    EXPECT_EQ(ax::marc::crc32_combine(c1, c2, b.size()), full_crc)
+        << "CRC combine mismatch at split=" << split;
+    EXPECT_EQ(ax::marc::crc32_ieee(b, c1), full_crc);
+  }
+}
+
+TEST(MarcTest, Mode5CrossGrammarHomomorphismAndLongDistanceSubtrees) {
+  std::string corpus;
+  const std::string shared_long_subtree =
+      "Integral((4*x**3 - 7*x**2 + 11*x - 5)*cos(log(3*x**2 + 2*x + 9)), x)";
+  for (int i = 0; i < 60; ++i) {
+    // Rows 0 and 45 share a 69-byte subtree separated by 44 non-matching rows,
+    // exercising the 0x06 long-distance 64 KiB columnar subtree dictionary.
+    const std::string extra =
+        (i == 0 || i == 45) ? (" + " + shared_long_subtree) : "";
+    const std::string lhs =
+        "sin(x)*(" + std::to_string(i + 2) + "*x + cos(x))" + extra;
+    const std::string rhs =
+        std::to_string(i + 2) + "*x*sin(x) + sin(x)*cos(x)" + extra;
+    const std::string lean =
+        "example (a1 a2 x : \xe2\x84\x9d) : a1*(" + std::to_string(i + 2) +
+        "*x + a2) = " + std::to_string(i + 2) + "*x*a1 + a1*a2 := by ring";
+    corpus += "{\"id\":\"c" + std::to_string(i) + "\",\"lhs\":\"" + lhs +
+              "\",\"rhs\":\"" + rhs + "\",\"lean\":\"" + lean +
+              "\",\"tactic\":\"ring\",\"reflexive\":false,"
+              "\"atoms\":{\"a1\":\"sin(x)\",\"a2\":\"cos(x)\"}}\n";
+  }
+  const auto raw = to_bytes(corpus);
+  auto [arc4, m4] =
+      ax::marc::compress_marc(raw, ax::marc::Mode::kStructRewritePpmc, 3, false);
+  auto [arc5, m5] =
+      ax::marc::compress_marc(raw, ax::marc::Mode::kSyntaxRewritePpmc, 3, false);
+  EXPECT_EQ(m5.mode, "marc_syntax_ppmc_o3");
+  EXPECT_LT(arc5.size(), arc4.size());
+  EXPECT_EQ(ax::marc::decompress_marc(arc5), raw);
+}
+
+TEST(MarcTest, MarbStreamingParallelRandomAccessAndCorruptionChecks) {
+  std::string corpus;
+  for (int i = 0; i < 180; ++i) {
+    corpus += "{\"row\":" + std::to_string(i) +
+              ",\"lhs\":\"(x + " + std::to_string(i % 19) + ")**2\""
+              ",\"rhs\":\"x**2 + " + std::to_string(2 * (i % 19)) + "*x + " +
+              std::to_string((i % 19) * (i % 19)) + "\"}\n";
+  }
+  const auto raw = to_bytes(corpus);
+
+  ax::marc::StreamOptions opts1;
+  opts1.mode = ax::marc::Mode::kSyntaxRewritePpmc;
+  opts1.order = 3;
+  opts1.block_bytes = 2048;
+  opts1.threads = 1;
+  opts1.max_trie_nodes = 4096;
+
+  ax::marc::StreamOptions opts4 = opts1;
+  opts4.threads = 4;
+
+  auto [arc1, meta1] = ax::marc::compress_marc_framed(raw, opts1);
+  auto [arc4, meta4] = ax::marc::compress_marc_framed(raw, opts4);
+  EXPECT_GT(meta1.blocks, 4U);
+  // Deterministic parallel framing: threads=1 and threads=4 produce identical bytes!
+  EXPECT_EQ(arc1, arc4);
+  EXPECT_EQ(meta1.stream_crc32, ax::marc::crc32_ieee(raw));
+
+  // Transparent decode via decompress_marc AND multi-threaded stream decode.
+  EXPECT_EQ(ax::marc::decompress_marc(arc1), raw);
+  {
+    std::string s(reinterpret_cast<const char*>(arc4.data()), arc4.size());
+    std::istringstream iss(s, std::ios::binary);
+    std::ostringstream oss(std::ios::binary);
+    const auto n = ax::marc::decompress_marc_stream(iss, oss, 4);
+    EXPECT_EQ(n, raw.size());
+    EXPECT_EQ(to_bytes(oss.str()), raw);
+  }
+
+  // Unknown-size streaming pipe round-trip (declared_raw_bytes = kUnknownStreamSize).
+  {
+    std::istringstream iss(corpus, std::ios::binary);
+    std::ostringstream oss(std::ios::binary);
+    const auto pm = ax::marc::compress_marc_stream(iss, oss, opts4);
+    EXPECT_EQ(pm.raw_bytes, raw.size());
+    std::istringstream dec_in(oss.str(), std::ios::binary);
+    std::ostringstream dec_out(std::ios::binary);
+    EXPECT_EQ(ax::marc::decompress_marc_stream(dec_in, dec_out, 2), raw.size());
+    EXPECT_EQ(dec_out.str(), corpus);
+  }
+
+  // Independent O(1) random-access block decode without decoding earlier blocks.
+  const auto infos = ax::marc::inspect_marc_stream_blocks(arc1);
+  ASSERT_EQ(infos.size(), meta1.blocks);
+  for (std::size_t b = 0; b < infos.size(); ++b) {
+    const auto blk = ax::marc::decompress_marc_stream_block(arc1, b);
+    const std::vector<std::uint8_t> expected(
+        raw.begin() + static_cast<std::ptrdiff_t>(infos[b].raw_offset),
+        raw.begin() + static_cast<std::ptrdiff_t>(infos[b].raw_offset + infos[b].raw_len));
+    EXPECT_EQ(blk, expected);
+  }
+  EXPECT_THROW(ax::marc::decompress_marc_stream_block(arc1, infos.size()),
+               std::out_of_range);
+
+  // High-entropy fast bailout + single-bit CRC-32 corruption detection on passthrough block.
+  std::vector<std::uint8_t> prng(8192);
+  std::uint64_t st = 0x123456789ABCDEF0ULL;
+  for (auto& b : prng) {
+    st ^= st << 13;
+    st ^= st >> 7;
+    st ^= st << 17;
+    b = static_cast<std::uint8_t>(st & 0xFFU);
+  }
+  auto [arc_rnd, meta_rnd] = ax::marc::compress_marc_framed(prng, opts1);
+  EXPECT_EQ(meta_rnd.passthrough_blocks, meta_rnd.blocks);
+  EXPECT_EQ(ax::marc::decompress_marc(arc_rnd), prng);
+
+  // Flip 1 bit inside block 0 payload -> must throw on CRC-32 check.
+  auto corrupted_blk = arc_rnd;
+  corrupted_blk[24 + 12 + 15] ^= 0x04U;
+  EXPECT_THROW(ax::marc::decompress_marc(corrupted_blk), std::invalid_argument);
+
+  // Flip 1 bit in stream_crc32 footer -> must throw.
+  auto corrupted_footer = arc1;
+  corrupted_footer.back() ^= 0x01U;
+  EXPECT_THROW(ax::marc::decompress_marc(corrupted_footer), std::invalid_argument);
+
+  // Truncated before footer -> must throw.
+  std::vector<std::uint8_t> truncated(arc1.begin(), arc1.end() - 10);
+  EXPECT_THROW(ax::marc::decompress_marc(truncated), std::invalid_argument);
+
+  // > 4 GiB uint64_t declared length check (5,000,000,000 bytes > 2^32) rejected before alloc.
+  auto over_4g = arc1;
+  const std::uint64_t five_gb = 5000000000ULL;
+  for (int i = 0; i < 8; ++i) {
+    over_4g[16 + i] = static_cast<std::uint8_t>((five_gb >> (i * 8)) & 0xFFU);
+  }
+  std::string over_s(reinterpret_cast<const char*>(over_4g.data()), over_4g.size());
+  std::istringstream over_in(over_s, std::ios::binary);
+  std::ostringstream over_out(std::ios::binary);
+  EXPECT_THROW(ax::marc::decompress_marc_stream(over_in, over_out, 1, 64ULL * 1024 * 1024),
+               std::invalid_argument);
 }
 
 }  // namespace
