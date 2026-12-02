@@ -87,7 +87,7 @@ jobs:
       - name: Install build tools and Python bridge/test deps
         run: |
           sudo apt-get update && sudo apt-get install -y ninja-build
-          pip install pybind11 sympy
+          pip install pybind11 numpy sympy
       - name: Build axiom-oracle and pybind11 modules (Release)
         run: |
           PYBIND_DIR="$(python3 -m pybind11 --cmakedir)"
@@ -98,11 +98,11 @@ jobs:
         run: |
           PYTHONPATH=build-rel python3 -c '
           import axiom_sym, intbirth
-          assert len(axiom_sym.__git_sha__) >= 7
-          assert axiom_sym.__git_sha__ == intbirth.__git_sha__
+          assert len(axiom_sym.GIT_SHA) >= 7
+          assert axiom_sym.GIT_SHA == intbirth.GIT_SHA
           assert axiom_sym.equivalent("(x + 1)**2", "x**2 + 2*x + 1", "x") == "EQUIVALENT"
           assert axiom_sym.equivalent("0/0", "0", "x") != "EQUIVALENT"
-          print("pybind11 bridge OK:", axiom_sym.__git_sha__)
+          print("pybind11 bridge OK:", axiom_sym.GIT_SHA)
           '
       - name: Run independent Python differential oracle checks
         run: python3 tests/differential_oracle.py build-rel/axiom-oracle
