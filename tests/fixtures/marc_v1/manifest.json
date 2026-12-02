@@ -1,0 +1,52 @@
+[
+  {
+    "name": "mode0_passthrough_rnd256",
+    "mode": 4,
+    "order": 3,
+    "allow_passthrough": true,
+    "raw_bytes": 256,
+    "raw_sha256": "87f5547a57e6f24eaa9804639de75c0ceaedd65da7bb0df63125de7d1d558c08",
+    "archive_bytes": 265,
+    "archive_sha256": "4721ff82a829764ab40107d61d03b6823e70cfb86915325a34347d259cc198cc"
+  },
+  {
+    "name": "mode1_static_o0",
+    "mode": 1,
+    "order": 0,
+    "allow_passthrough": false,
+    "raw_bytes": 370,
+    "raw_sha256": "068b1e8395f0e189947a2eaf77df54879072a39f7b3deb8dd1961f854cbbdd73",
+    "archive_bytes": 1279,
+    "archive_sha256": "248e04cdbddd6396ab091f02d1ec357f81f2cf6208e4c2c69da7a03bb24aac11"
+  },
+  {
+    "name": "mode2_atom_laplace_o2",
+    "mode": 2,
+    "order": 2,
+    "allow_passthrough": false,
+    "raw_bytes": 370,
+    "raw_sha256": "068b1e8395f0e189947a2eaf77df54879072a39f7b3deb8dd1961f854cbbdd73",
+    "archive_bytes": 339,
+    "archive_sha256": "e6e2f6ea67a441efa9a1ac47473ba12f91ad82a9b5bb520d36e730ac5a283cf3"
+  },
+  {
+    "name": "mode3_atom_ppmc_o3",
+    "mode": 3,
+    "order": 3,
+    "allow_passthrough": false,
+    "raw_bytes": 370,
+    "raw_sha256": "068b1e8395f0e189947a2eaf77df54879072a39f7b3deb8dd1961f854cbbdd73",
+    "archive_bytes": 153,
+    "archive_sha256": "4d150226b5cd26a6634d8ad9676f46ea80fd97cd0baac04af597f7ee27d4c995"
+  },
+  {
+    "name": "mode4_struct_ppmc_o3",
+    "mode": 4,
+    "order": 3,
+    "allow_passthrough": false,
+    "raw_bytes": 370,
+    "raw_sha256": "068b1e8395f0e189947a2eaf77df54879072a39f7b3deb8dd1961f854cbbdd73",
+    "archive_bytes": 170,
+    "archive_sha256": "6992f1550e4e7b48f81fcabe2f6e8a0a94a1e230e0b5c1f2f7d4e7270892dfef"
+  }
+]
