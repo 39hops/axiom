@@ -1018,10 +1018,21 @@ PYBIND11_MODULE(axiom_sym, m) {
   m.def(
       "to_lean",
       [](const std::string& lhs_raw, const std::string& rhs_raw,
-         const std::string& var) {
-        return sym::to_lean(lhs_raw, rhs_raw, var_of(var));
+         const std::string& var, const std::string& mode) {
+        sym::lean_mode lm = sym::lean_mode::algebraic;
+        if (mode == "algebraic") {
+          lm = sym::lean_mode::algebraic;
+        } else if (mode == "mathlib_real_trig") {
+          lm = sym::lean_mode::mathlib_real_trig;
+        } else {
+          throw std::invalid_argument(
+              "to_lean: unknown mode '" + mode +
+              "' (expected 'algebraic' or 'mathlib_real_trig')");
+        }
+        return sym::to_lean(lhs_raw, rhs_raw, var_of(var), lm);
       },
       py::arg("lhs"), py::arg("rhs"), py::arg("var") = "x",
+      py::arg("mode") = "algebraic",
       py::call_guard<py::gil_scoped_release>(),
       "Lean 4 certificate for lhs == rhs (identity in var, atoms "
       "universally quantified). Takes RAW sstr strings — the "
