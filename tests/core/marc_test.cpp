@@ -387,4 +387,225 @@ TEST(MarcTest, MarbStreamingParallelRandomAccessAndCorruptionChecks) {
                std::invalid_argument);
 }
 
+class NonSeekableStreamBuf final : public std::streambuf {
+ public:
+  explicit NonSeekableStreamBuf(std::span<const std::uint8_t> src, std::size_t chunk = 1024)
+      : src_(src), chunk_(chunk) {}
+
+ protected:
+  int_type underflow() override {
+    if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
+    if (pos_ >= src_.size()) return traits_type::eof();
+    const std::size_t n = std::min<std::size_t>(chunk_, src_.size() - pos_);
+    buf_.assign(reinterpret_cast<const char*>(src_.data() + pos_), n);
+    pos_ += n;
+    char* p = buf_.data();
+    setg(p, p, p + static_cast<std::ptrdiff_t>(n));
+    return traits_type::to_int_type(*gptr());
+  }
+
+  pos_type seekoff(off_type, std::ios_base::seekdir, std::ios_base::openmode) override {
+    return pos_type(off_type(-1));
+  }
+  pos_type seekpos(pos_type, std::ios_base::openmode) override {
+    return pos_type(off_type(-1));
+  }
+
+ private:
+  std::span<const std::uint8_t> src_;
+  std::size_t chunk_ = 1024;
+  std::size_t pos_ = 0;
+  std::string buf_;
+};
+
+TEST(MarcTest, MarbV21SharedDictionariesBackwardCompatAndRandomReader) {
+  static_assert(sizeof(ax::marc::StreamBlockInfo::raw_offset) == 8);
+  static_assert(sizeof(ax::marc::StreamBlockInfo::archive_payload_offset) == 8);
+
+  std::string corpus;
+  const std::string shared_sub =
+      "Integral((7*x**4 - 3*x**3 + 5*x - 11)*sin(log(9*x**2 + 4*x + 1)), x)";
+  for (int i = 0; i < 320; ++i) {
+    const int k = (i % 23) + 2;
+    const std::string lhs =
+        "cos(x)*(" + std::to_string(k) + "*x + sin(x)) + " + shared_sub;
+    const std::string rhs =
+        std::to_string(k) + "*x*cos(x) + cos(x)*sin(x) + " + shared_sub;
+    const std::string lean =
+        "example (a1 a2 a3 x : \xe2\x84\x9d) : a1*(" + std::to_string(k) +
+        "*x + a2) + a3 = " + std::to_string(k) + "*x*a1 + a1*a2 + a3 := by ring";
+    corpus += "{\"id\":\"r" + std::to_string(i) + "\",\"lhs\":\"" + lhs +
+              "\",\"rhs\":\"" + rhs + "\",\"lean\":\"" + lean +
+              "\",\"tactic\":\"ring\",\"reflexive\":false,"
+              "\"atoms\":{\"a1\":\"cos(x)\",\"a2\":\"sin(x)\"}}\n";
+  }
+  const auto raw = to_bytes(corpus);
+
+  // MARB v1 backward compatibility
+  ax::marc::StreamOptions v1_opts;
+  v1_opts.stream_version = ax::marc::kStreamVersionV1;
+  v1_opts.block_bytes = 4096;
+  v1_opts.threads = 2;
+  auto [arc_v1, meta_v1] = ax::marc::compress_marc_framed(raw, v1_opts);
+  EXPECT_EQ(arc_v1[4], ax::marc::kStreamVersionV1);
+  EXPECT_EQ(ax::marc::decompress_marc(arc_v1), raw);
+
+  // Sweep all 5 DictModes + warm_ppmc false/true + deterministic t=1 vs t=4
+  std::size_t none_bytes = 0;
+  std::size_t prefix_warm_bytes = 0;
+  std::vector<std::uint8_t> block0_arc;
+  std::vector<std::uint8_t> prefix_arc;
+
+  for (const auto dmode : {ax::marc::DictMode::kNone,
+                           ax::marc::DictMode::kAtomsOnly,
+                           ax::marc::DictMode::kPrefixHeaderDict,
+                           ax::marc::DictMode::kBlock0Seed,
+                           ax::marc::DictMode::kGlobalHeaderDict}) {
+    for (const bool warm : {false, true}) {
+      ax::marc::StreamOptions o1;
+      o1.block_bytes = 4096;
+      o1.threads = 1;
+      o1.dict_mode = dmode;
+      o1.warm_ppmc_from_dict = warm;
+      o1.dedup_identical_blocks = false;
+
+      ax::marc::StreamOptions o4 = o1;
+      o4.threads = 4;
+
+      auto [a1, m1] = ax::marc::compress_marc_framed(raw, o1);
+      auto [a4, m4] = ax::marc::compress_marc_framed(raw, o4);
+      EXPECT_EQ(a1, a4);
+      EXPECT_GT(m1.blocks, 8U);
+      EXPECT_EQ(ax::marc::decompress_marc(a1), raw);
+
+      if (dmode == ax::marc::DictMode::kNone && !warm) none_bytes = a1.size();
+      if (dmode == ax::marc::DictMode::kPrefixHeaderDict && warm) {
+        prefix_warm_bytes = a1.size();
+        prefix_arc = a1;
+      }
+      if (dmode == ax::marc::DictMode::kBlock0Seed && warm) {
+        block0_arc = a1;
+      }
+    }
+  }
+  EXPECT_LT(prefix_warm_bytes, none_bytes);
+  EXPECT_LT(block0_arc.size(), none_bytes);
+
+  // MarbRandomReader: PrefixHeaderDict reads ONLY target block on cold read,
+  // whereas Block0Seed reads Block 0 + target block on cold read and ONLY target block when warm.
+  {
+    std::string ps(reinterpret_cast<const char*>(prefix_arc.data()), prefix_arc.size());
+    std::istringstream piss(ps, std::ios::binary);
+    ax::marc::MarbRandomReader prdr(piss);
+    EXPECT_LT(prdr.metadata_bytes_loaded(), prefix_arc.size());
+    const std::size_t mid = prdr.block_count() / 2U;
+    const auto b_mid = prdr.read_block(mid);
+    EXPECT_EQ(prdr.last_read_io_bytes(), prdr.blocks()[mid].comp_len);
+
+    // Cross-block slice lookup
+    const std::uint64_t sl_off = prdr.blocks()[1].raw_offset - 37ULL;
+    const auto sl = prdr.read_raw_slice(sl_off, 250U);
+    const std::vector<std::uint8_t> expected_sl(
+        raw.begin() + static_cast<std::ptrdiff_t>(sl_off),
+        raw.begin() + static_cast<std::ptrdiff_t>(sl_off + 250U));
+    EXPECT_EQ(sl, expected_sl);
+  }
+  {
+    std::string bs(reinterpret_cast<const char*>(block0_arc.data()), block0_arc.size());
+    std::istringstream biss(bs, std::ios::binary);
+    ax::marc::MarbRandomReader brdr(biss);
+    EXPECT_FALSE(brdr.seed_cached());
+    const std::size_t mid = brdr.block_count() / 2U;
+    const auto b_cold = brdr.read_block(mid);
+    EXPECT_TRUE(brdr.seed_cached());
+    EXPECT_EQ(brdr.last_read_io_bytes(),
+              brdr.blocks()[0].comp_len + brdr.blocks()[mid].comp_len);
+    const auto b_warm = brdr.read_block(mid);
+    EXPECT_EQ(b_cold, b_warm);
+    EXPECT_EQ(brdr.last_read_io_bytes(), brdr.blocks()[mid].comp_len);
+  }
+}
+
+TEST(MarcTest, MarbV21OversizedSingleLineNonSeekableDedupAndMalformedDict) {
+  // 1) > 1 MiB (1.2 MiB) single-line JSONL record across 256 KiB blocks.
+  std::string huge_expr = "x";
+  huge_expr.reserve(1250000);
+  while (huge_expr.size() < 1220000) {
+    huge_expr += " + sin(3*x**2 + 7*x + 11)*cos(5*x - 2)";
+  }
+  const std::string mega_line =
+      "{\"id\":\"mega0\",\"lhs\":\"" + huge_expr + "\",\"rhs\":\"" + huge_expr + "\"}\n";
+  const auto mega_raw = to_bytes(mega_line);
+  ASSERT_GT(mega_raw.size(), 1024U * 1024U);
+
+  ax::marc::StreamOptions mopts;
+  mopts.block_bytes = 256U * 1024U;
+  mopts.threads = 4;
+  mopts.dict_mode = ax::marc::DictMode::kPrefixHeaderDict;
+  auto [mega_arc, mega_meta] = ax::marc::compress_marc_framed(mega_raw, mopts);
+  EXPECT_GE(mega_meta.blocks, 4U);
+  EXPECT_LT(mega_arc.size(), mega_raw.size() / 4U);
+  EXPECT_EQ(ax::marc::decompress_marc(mega_arc), mega_raw);
+
+  // 2) Exact depth-1 block deduplication + non-seekable pipe round-trip + max_index_entries cap.
+  std::string rep_block;
+  for (int i = 0; i < 60; ++i) {
+    rep_block += "{\"id\":\"d" + std::to_string(i) +
+                 "\",\"lhs\":\"(x + 3)**2\",\"rhs\":\"x**2 + 6*x + 9\"}\n";
+  }
+  std::string dup_stream = rep_block + rep_block + rep_block + rep_block;
+  const auto dup_raw = to_bytes(dup_stream);
+
+  ax::marc::StreamOptions dopts;
+  dopts.newline_align = false;
+  dopts.block_bytes = static_cast<std::uint32_t>(rep_block.size());
+  dopts.threads = 2;
+  dopts.dict_mode = ax::marc::DictMode::kGlobalHeaderDict;
+  dopts.dedup_identical_blocks = true;
+  dopts.max_index_entries = 2;  // force index overflow -> unindexed footer fallback
+
+  NonSeekableStreamBuf ns_in_buf(dup_raw, 512);
+  std::istream ns_in(&ns_in_buf);
+  std::ostringstream ns_arc_out(std::ios::binary);
+  const auto dmeta = ax::marc::compress_marc_stream(ns_in, ns_arc_out, dopts);
+  EXPECT_EQ(dmeta.blocks, 4U);
+  EXPECT_EQ(dmeta.dedup_blocks, 3U);
+  EXPECT_FALSE(dmeta.has_footer_index);
+  EXPECT_EQ(dmeta.index_bytes, 0U);
+
+  const auto dup_arc = to_bytes(ns_arc_out.str());
+  NonSeekableStreamBuf ns_dec_buf(dup_arc, 333);
+  std::istream ns_dec_in(&ns_dec_buf);
+  std::ostringstream ns_dec_out(std::ios::binary);
+  EXPECT_EQ(ax::marc::decompress_marc_stream(ns_dec_in, ns_dec_out, 3), dup_raw.size());
+  EXPECT_EQ(to_bytes(ns_dec_out.str()), dup_raw);
+
+  // MarbRandomReader header-skip fallback on unindexed stream + depth-1 dedup block read
+  {
+    std::istringstream riss(ns_arc_out.str(), std::ios::binary);
+    ax::marc::MarbRandomReader rdr(riss);
+    ASSERT_EQ(rdr.block_count(), 4U);
+    EXPECT_TRUE(rdr.blocks()[3].is_dedup_ref);
+    EXPECT_EQ(rdr.blocks()[3].ref_block_index, 0U);
+    const auto b3 = rdr.read_block(3);
+    EXPECT_EQ(b3, to_bytes(rep_block));
+  }
+
+  // 3) Corrupted/truncated shared dictionary & schema decompression-bomb checks.
+  auto bad_dict = mega_arc;
+  bad_dict[24 + 12 + 6] ^= 0x55U;  // flip bits inside compressed shared dictionary
+  EXPECT_THROW(ax::marc::decompress_marc(bad_dict), std::invalid_argument);
+
+  std::vector<std::uint8_t> trunc_dict(mega_arc.begin(), mega_arc.begin() + 34);
+  EXPECT_THROW(ax::marc::decompress_marc(trunc_dict), std::invalid_argument);
+
+  // > 4 GiB GF(2) crc32_combine associativity check via split composition
+  const std::uint32_t c_part = ax::marc::crc32_ieee(dup_raw);
+  const std::uint32_t c_4g_a = ax::marc::crc32_combine(c_part, c_part, 3000000000ULL);
+  const std::uint32_t c_4g_b = ax::marc::crc32_combine(c_4g_a, c_part, 2500000000ULL);
+  const std::uint32_t c_sub = ax::marc::crc32_combine(c_part, c_part, 2500000000ULL);
+  const std::uint32_t c_4g_direct = ax::marc::crc32_combine(c_part, c_sub, 5500000000ULL);
+  EXPECT_EQ(c_4g_b, c_4g_direct);
+}
+
 }  // namespace

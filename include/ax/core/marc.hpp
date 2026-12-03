@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,8 +27,11 @@
 namespace ax::marc {
 
 inline constexpr std::string_view kMagic = "MARC";
+inline constexpr std::string_view kSharedBlockMagic = "MRCS";
 inline constexpr std::string_view kStreamMagic = "MARB";
-inline constexpr std::uint8_t kStreamVersion = 1;
+inline constexpr std::string_view kStreamFooterMagic = "BMF2";
+inline constexpr std::uint8_t kStreamVersionV1 = 1;
+inline constexpr std::uint8_t kStreamVersion = 2;
 inline constexpr std::uint32_t kPrecision = 32;
 inline constexpr std::uint64_t kFull = 1ULL << kPrecision;
 inline constexpr std::uint64_t kHalf = kFull >> 1;
@@ -38,6 +42,8 @@ inline constexpr std::uint32_t kMaxTotalFreq = 1U << 20;
 inline constexpr std::size_t kDefaultMaxOutputBytes = 256ULL * 1024 * 1024;
 inline constexpr std::uint64_t kDefaultMaxStreamOutputBytes = 16ULL * 1024 * 1024 * 1024;
 inline constexpr std::uint32_t kDefaultStreamBlockBytes = 256U * 1024U;
+inline constexpr std::uint32_t kDefaultSharedSubtreeCap = 49152U;
+inline constexpr std::size_t kDefaultMaxIndexEntries = 262144U;
 inline constexpr std::uint64_t kUnknownStreamSize = 0xFFFFFFFFFFFFFFFFULL;
 
 enum class Mode : std::uint8_t {
@@ -47,6 +53,14 @@ enum class Mode : std::uint8_t {
   kMathAtomPpmc = 3,
   kStructRewritePpmc = 4,
   kSyntaxRewritePpmc = 5,
+};
+
+enum class DictMode : std::uint8_t {
+  kNone = 0,              // Independent blocks (no shared dictionary)
+  kAtomsOnly = 1,         // Frozen shared atom lexicon in MARB v2 header
+  kPrefixHeaderDict = 2,  // Single-pass streaming: shared atoms+cells+subtrees in header
+  kBlock0Seed = 3,        // Zero header dict bytes: derived deterministically from Block 0
+  kGlobalHeaderDict = 4,  // Strided multi-region shared dictionary in header
 };
 
 // ------------------------------ MSB-first bit stream & 32-bit arithmetic coder
@@ -150,7 +164,8 @@ class BijectiveMathTokenizer {
 
   static BijectiveMathTokenizer mine(std::span<const std::uint8_t> stream,
                                      std::size_t max_atoms = 96,
-                                     bool allow_mode5_escapes = false);
+                                     bool allow_mode5_escapes = false,
+                                     bool allow_shared_escapes = false);
 
   std::vector<std::uint8_t> serialize_dict() const;
   static std::pair<BijectiveMathTokenizer, std::size_t> deserialize_dict(
@@ -203,16 +218,24 @@ struct StreamOptions {
   bool newline_align = true;
   bool high_entropy_bailout = true;
   std::size_t max_trie_nodes = 65536;
+  std::uint8_t stream_version = kStreamVersion;
+  DictMode dict_mode = DictMode::kPrefixHeaderDict;
+  bool warm_ppmc_from_dict = true;
+  bool dedup_identical_blocks = true;
+  std::uint32_t shared_subtree_cap = kDefaultSharedSubtreeCap;
+  std::size_t max_index_entries = kDefaultMaxIndexEntries;
 };
 
 struct StreamBlockInfo {
   std::size_t index = 0;
   std::uint64_t raw_offset = 0;
-  std::size_t archive_payload_offset = 0;
+  std::uint64_t archive_payload_offset = 0;
   std::uint32_t raw_len = 0;
   std::uint32_t comp_len = 0;
   std::uint32_t raw_crc32 = 0;
   std::uint8_t inner_mode = 0;
+  bool is_dedup_ref = false;
+  std::uint32_t ref_block_index = 0;
 };
 
 struct StreamMeta {
@@ -221,10 +244,47 @@ struct StreamMeta {
   std::uint64_t archive_bytes = 0;
   std::size_t blocks = 0;
   std::size_t passthrough_blocks = 0;
+  std::size_t dedup_blocks = 0;
+  std::size_t shared_dict_bytes = 0;
+  std::size_t shared_dict_raw_bytes = 0;
+  std::size_t index_bytes = 0;
+  bool has_footer_index = false;
   std::uint32_t stream_crc32 = 0;
   double bpb_total = 0.0;
   double ratio_vs_raw = 0.0;
   double encode_s = 0.0;
+};
+
+/** O(1) seekable stream-backed random-access MARB v1/v2 reader.
+ *  Loads only the outer header, optional immutable shared dictionary, and
+ *  compact footer block index (never materializing the whole archive in RAM).
+ */
+class MarbRandomReader {
+ public:
+  explicit MarbRandomReader(std::istream& in,
+                            std::uint64_t max_stream_output_bytes = kDefaultMaxStreamOutputBytes);
+  ~MarbRandomReader();
+  MarbRandomReader(MarbRandomReader&&) noexcept;
+  MarbRandomReader& operator=(MarbRandomReader&&) noexcept;
+
+  std::size_t block_count() const noexcept;
+  std::uint64_t total_raw_bytes() const noexcept;
+  std::uint8_t stream_version() const noexcept;
+  DictMode dict_mode() const noexcept;
+  const std::vector<StreamBlockInfo>& blocks() const noexcept;
+  std::size_t metadata_bytes_loaded() const noexcept;
+  std::size_t last_read_io_bytes() const noexcept;
+  bool seed_cached() const noexcept;
+
+  std::vector<std::uint8_t> read_block(
+      std::size_t block_index,
+      std::size_t max_block_output_bytes = kDefaultMaxOutputBytes);
+
+  std::vector<std::uint8_t> read_raw_slice(std::uint64_t raw_offset, std::size_t length);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
 };
 
 std::pair<std::vector<std::uint8_t>, MarcMeta> compress_marc(
