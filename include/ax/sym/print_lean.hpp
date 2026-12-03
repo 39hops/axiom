@@ -50,13 +50,25 @@ struct lean_cert {
   std::vector<std::pair<std::string, std::string>> atoms;
 };
 
+/** Emission semantics for transcendental functions in `to_lean`:
+    - `algebraic` (default): all function symbols generalize to free real atoms
+      or uninterpreted functions `ℝ → ℝ` (zero trig/analytic imports).
+    - `mathlib_real_trig` (opt-in): unary `sin`, `cos`, `tan` with ring/atom-
+      eligible arguments emit typed Mathlib `Real.sin`, `Real.cos`, `Real.tan`
+      and apply `Real.tan_eq_sin_div_cos` without adding non-syntactic domain
+      assumptions. */
+enum class lean_mode {
+  algebraic = 0,
+  mathlib_real_trig = 1,
+};
+
 /** Build the certificate for lhs == rhs (identity in x; all other free
     symbols are universally quantified alongside the atoms). Takes the RAW
     sstr strings, not exprs: expr construction already merges fractional
     pows (x**(1/2)*x**(1/2) -> x), so the fence must run lexically on the
     input before parsing or it can never fire. */
 lean_cert to_lean(const std::string& lhs_raw, const std::string& rhs_raw,
-                  const expr& x);
+                  const expr& x, lean_mode mode = lean_mode::algebraic);
 
 /** One sidecar JSONL row:
     {"id","lhs","rhs","lean","tactic","reflexive","atoms":{...}}. */

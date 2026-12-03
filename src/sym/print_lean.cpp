@@ -348,25 +348,77 @@ bool is_ufn_expandable(const rptr& n) {
 
 using fn_sig = std::pair<std::string, std::size_t>;
 
+bool is_real_trig_sig(const fn_sig& sig) {
+  return sig.second == 1 &&
+         (sig.first == "sin" || sig.first == "cos" || sig.first == "tan");
+}
+
+bool is_typed_trig_arg_eligible(const rptr& n, bool typed_trig) {
+  if (!n) return false;
+  switch (n->k) {
+    case rkind::num:
+      return n->text.find('.') == std::string::npos;
+    case rkind::sym:
+      return n->text != "oo" && n->text != "zoo" && n->text != "nan" &&
+             n->text != "I";
+    case rkind::fn: {
+      if (is_fenced_fn_name(n->text) || has_zero_denom_anywhere(n))
+        return false;
+      return true;  // either expands as typed trig / ufn or freezes as atom
+    }
+    case rkind::neg:
+      return is_typed_trig_arg_eligible(n->ch[0], typed_trig);
+    case rkind::add:
+    case rkind::sub:
+    case rkind::mul:
+      return is_typed_trig_arg_eligible(n->ch[0], typed_trig) &&
+             is_typed_trig_arg_eligible(n->ch[1], typed_trig);
+    case rkind::div:
+      return !is_zero_literal(n->ch[1]) &&
+             is_typed_trig_arg_eligible(n->ch[0], typed_trig) &&
+             is_typed_trig_arg_eligible(n->ch[1], typed_trig);
+    case rkind::pow: {
+      const raw_int_exp ex = as_raw_int_exp(n->ch[1]);
+      if (!ex.ok) return false;
+      if (ex.neg && is_zero_literal(n->ch[0])) return false;
+      return is_typed_trig_arg_eligible(n->ch[0], typed_trig);
+    }
+  }
+  return false;
+}
+
+bool expands_as_typed_real_trig(const rptr& n, bool typed_trig) {
+  if (!typed_trig || !n || n->k != rkind::fn) return false;
+  const fn_sig sig{n->text, n->ch.size()};
+  if (!is_real_trig_sig(sig) || has_zero_denom_anywhere(n)) return false;
+  return is_typed_trig_arg_eligible(n->ch[0], typed_trig);
+}
+
 void collect_visible_fns(const rptr& n, const std::set<fn_sig>& lifted,
-                         std::vector<rptr>& out) {
+                         bool typed_trig, std::vector<rptr>& out) {
   if (!n) return;
   if (n->k == rkind::fn) {
+    if (expands_as_typed_real_trig(n, typed_trig)) {
+      collect_visible_fns(n->ch[0], lifted, typed_trig, out);
+      return;
+    }
     out.push_back(n);
     if (lifted.count({n->text, n->ch.size()}) != 0) {
-      for (const rptr& c : n->ch) collect_visible_fns(c, lifted, out);
+      for (const rptr& c : n->ch)
+        collect_visible_fns(c, lifted, typed_trig, out);
     }
     return;
   }
-  for (const rptr& c : n->ch) collect_visible_fns(c, lifted, out);
+  for (const rptr& c : n->ch) collect_visible_fns(c, lifted, typed_trig, out);
 }
 
-std::set<fn_sig> compute_lifted_ufns(const rptr& lhs, const rptr& rhs) {
+std::set<fn_sig> compute_lifted_ufns(const rptr& lhs, const rptr& rhs,
+                                     bool typed_trig) {
   std::set<fn_sig> lifted;
   for (;;) {
     std::vector<rptr> fns;
-    collect_visible_fns(lhs, lifted, fns);
-    collect_visible_fns(rhs, lifted, fns);
+    collect_visible_fns(lhs, lifted, typed_trig, fns);
+    collect_visible_fns(rhs, lifted, typed_trig, fns);
     bool added = false;
     for (std::size_t i = 0; i < fns.size(); ++i) {
       const fn_sig sig{fns[i]->text, fns[i]->ch.size()};
@@ -394,6 +446,9 @@ std::set<fn_sig> compute_lifted_ufns(const rptr& lhs, const rptr& rhs) {
 }
 
 struct raw_walk {
+  bool typed_trig = false;
+  bool saw_typed_trig = false;
+  bool saw_typed_tan = false;
   std::set<fn_sig> lifted;
   std::vector<fn_sig> ufns;    // distinct lifted uninterpreted fn signatures
   std::vector<rptr> atoms;     // distinct opaque scalar fn subterms
@@ -446,6 +501,12 @@ struct raw_walk {
       case rkind::fn: {
         if (is_fenced_fn_name(n->text) || has_zero_denom_anywhere(n)) {
           eligible = false;
+          return;
+        }
+        if (expands_as_typed_real_trig(n, typed_trig)) {
+          saw_typed_trig = true;
+          if (n->text == "tan") saw_typed_tan = true;
+          visit(n->ch[0]);
           return;
         }
         const fn_sig sig{n->text, n->ch.size()};
@@ -528,6 +589,10 @@ struct raw_printer {
       case rkind::sym:
         return lean_ident(n->text);
       case rkind::fn: {
+        if (expands_as_typed_real_trig(n, w.typed_trig)) {
+          std::string app = "Real." + n->text + " (" + print(n->ch[0], p_add) + ")";
+          return wrap(app, p_mul, need);
+        }
         const fn_sig sig{n->text, n->ch.size()};
         if (w.lifted.count(sig) != 0) {
           std::string app = ufn_name(sig);
@@ -589,10 +654,13 @@ static constexpr std::string_view kDivClearTactic =
     "sub_div', div_self, div_ne_zero_iff, div_eq_div_iff, div_eq_iff, "
     "eq_div_iff] at *); try ring_nf";
 
+static constexpr std::string_view kTanUnfoldPrefix =
+    "try simp only [Real.tan_eq_sin_div_cos, one_mul, mul_one] at *; ";
+
 }  // namespace
 
 lean_cert to_lean(const std::string& lhs_raw, const std::string& rhs_raw,
-                  const expr& /*x*/) {
+                  const expr& /*x*/, lean_mode mode) {
   lean_cert c;
   c.lhs = lhs_raw;
   c.rhs = rhs_raw;
@@ -603,13 +671,16 @@ lean_cert to_lean(const std::string& lhs_raw, const std::string& rhs_raw,
   } catch (const std::exception&) {
     return c;  // unparseable -> ineligible
   }
+  const bool typed_trig = (mode == lean_mode::mathlib_real_trig);
   raw_walk w;
-  w.lifted = compute_lifted_ufns(lhs, rhs);
+  w.typed_trig = typed_trig;
+  w.lifted = compute_lifted_ufns(lhs, rhs, typed_trig);
   w.visit(lhs);
   w.visit(rhs);
   if (!w.eligible) return c;
 
   std::set<std::string> used_syms = w.syms;
+  if (w.saw_typed_trig) used_syms.insert("Real");
   const std::vector<std::string> anames =
       choose_names(used_syms, w.atoms.size(), {"a", "u", "w", "ax_"});
   for (const std::string& n : anames) used_syms.insert(n);
@@ -632,8 +703,11 @@ lean_cert to_lean(const std::string& lhs_raw, const std::string& rhs_raw,
 
   std::string vars;
   for (const std::string& n : anames) vars += (vars.empty() ? "" : " ") + n;
-  for (const std::string& s : w.syms)
-    vars += (vars.empty() ? "" : " ") + lean_ident(s);
+  for (const std::string& s : w.syms) {
+    const std::string s_id =
+        (w.saw_typed_trig && s == "Real") ? "«Real»" : lean_ident(s);
+    vars += (vars.empty() ? "" : " ") + s_id;
+  }
   if (vars.empty()) vars = "x";  // constant identity; bind x anyway
 
   std::string fn_binders;
@@ -651,10 +725,19 @@ lean_cert to_lean(const std::string& lhs_raw, const std::string& rhs_raw,
   const std::string lhs_p = pr.print(lhs, p_add);
   const std::string rhs_p = pr.print(rhs, p_add);
   c.reflexive = (lhs_p == rhs_p);
-  c.tactic = c.reflexive       ? "rfl"
-             : !w.dens.empty() ? std::string(kDivClearTactic)
-             : !w.ufns.empty() ? "ring_nf"
-                               : "ring";
+  if (c.reflexive) {
+    c.tactic = "rfl";
+  } else if (w.saw_typed_tan) {
+    c.tactic = "first | ((" + std::string(kDivClearTactic) + "); done) | (" +
+               std::string(kTanUnfoldPrefix) + std::string(kDivClearTactic) +
+               ")";
+  } else if (!w.dens.empty()) {
+    c.tactic = std::string(kDivClearTactic);
+  } else if (!w.ufns.empty() || w.saw_typed_trig) {
+    c.tactic = "ring_nf";
+  } else {
+    c.tactic = "ring";
+  }
   c.statement = "example (" + vars + " : ℝ)" + fn_binders + hyps + " : " +
                 lhs_p + " = " + rhs_p + " := by " + c.tactic;
   c.eligible = true;
