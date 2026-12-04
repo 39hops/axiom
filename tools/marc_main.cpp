@@ -191,11 +191,11 @@ void print_usage() {
       << "Usage:\n"
       << "  axiom-marc compress <in|-> <out|-> [--mode 0..5] [--order 0..8]"
       << " [--stream] [--stream-v1] [--dict-mode none|atoms|prefix|block0|global]"
-      << " [--no-warm-ppmc] [--no-dedup] [--block-kib K] [--threads N]"
+      << " [--cdc] [--no-warm-ppmc] [--no-dedup] [--block-kib K] [--threads N]"
       << " [--max-trie-nodes N] [--max-index-entries N] [--no-passthrough]\n"
       << "  axiom-marc decompress <in|-> <out|-> [--threads N] [--max-bytes N]\n"
       << "  axiom-marc bench <in> [--mode 0..5] [--order 0..8] [--stream] [--stream-v1]"
-      << " [--dict-mode none|atoms|prefix|block0|global] [--no-warm-ppmc] [--no-dedup]"
+      << " [--dict-mode none|atoms|prefix|block0|global] [--cdc] [--no-warm-ppmc] [--no-dedup]"
       << " [--block-kib K] [--threads N] [--iters N]\n"
       << "  axiom-marc read-block <marb-file> <block-idx> [--iters N]\n"
       << "  axiom-marc verify-gt4g <tmp-marb-path> [--bytes N] [--threads N]\n";
@@ -238,6 +238,11 @@ int main(int argc, char** argv) {
           sopts.stream_version = ax::marc::kStreamVersionV1;
         } else if (arg == "--dict-mode" && i + 1 < argc) {
           sopts.dict_mode = parse_dict_mode(argv[++i]);
+        } else if (arg == "--cdc") {
+          use_stream = true;
+          sopts.content_defined_chunking = true;
+        } else if (arg == "--no-newline-align") {
+          sopts.newline_align = false;
         } else if (arg == "--no-warm-ppmc") {
           sopts.warm_ppmc_from_dict = false;
         } else if (arg == "--no-dedup") {
@@ -563,6 +568,11 @@ int main(int argc, char** argv) {
           sopts.stream_version = ax::marc::kStreamVersionV1;
         } else if (arg == "--dict-mode" && i + 1 < argc) {
           sopts.dict_mode = parse_dict_mode(argv[++i]);
+        } else if (arg == "--cdc") {
+          use_stream = true;
+          sopts.content_defined_chunking = true;
+        } else if (arg == "--no-newline-align") {
+          sopts.newline_align = false;
         } else if (arg == "--no-warm-ppmc") {
           sopts.warm_ppmc_from_dict = false;
         } else if (arg == "--no-dedup") {

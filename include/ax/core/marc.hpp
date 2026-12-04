@@ -222,6 +222,7 @@ struct StreamOptions {
   DictMode dict_mode = DictMode::kPrefixHeaderDict;
   bool warm_ppmc_from_dict = true;
   bool dedup_identical_blocks = true;
+  bool content_defined_chunking = false;
   std::uint32_t shared_subtree_cap = kDefaultSharedSubtreeCap;
   std::size_t max_index_entries = kDefaultMaxIndexEntries;
 };
