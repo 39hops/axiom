@@ -128,14 +128,24 @@ std::vector<rational> poly::rational_roots() const {
   while (low < c_.size() && c_[low].is_zero()) ++low;
   if (low > 0) roots.push_back(kZero);
   if (low >= c_.size() - 1 && degree() >= 0 && low == c_.size()) return roots;
-  // clear denominators over the remaining coefficients
+  // clear denominators over the remaining coefficients, then divide out
+  // integer content so scaled polynomials do not overflow 64-bit bounds
   bigint lcm_den(1);
   for (std::size_t i = low; i < c_.size(); ++i) {
     const bigint& d = c_[i].den();
     lcm_den = lcm_den / gcd(lcm_den, d) * d;
   }
-  const long long a0 = to_ll((c_[low] * rational(lcm_den)).num());
-  const long long an = to_ll((c_.back() * rational(lcm_den)).num());
+  std::vector<bigint> ic(c_.size() - low);
+  bigint content(0);
+  for (std::size_t i = low; i < c_.size(); ++i) {
+    ic[i - low] = (c_[i] * rational(lcm_den)).num();
+    content = gcd(content, ic[i - low]);
+  }
+  if (!content.is_zero() && !(content == bigint(1))) {
+    for (bigint& v : ic) v = v / content;
+  }
+  const long long a0 = to_ll(ic.front());
+  const long long an = to_ll(ic.back());
   if (a0 == 0 || an == 0) return roots;  // degenerate after strip: no more
   for (const std::uint64_t p : divisors(a0)) {
     const bigint bp(std::to_string(p));

@@ -147,16 +147,33 @@ reflectors householder(const mat& a) {
   h.vs.reserve(n);
   h.betas.reserve(n);
   for (std::size_t k = 0; k < n; ++k) {
-    // norm of column k below (and including) the diagonal
-    double norm2 = 0.0;
-    for (std::size_t i = k; i < m; ++i) norm2 += h.r(i, k) * h.r(i, k);
-    const double alpha = (h.r(k, k) >= 0.0 ? -1.0 : 1.0) * std::sqrt(norm2);
+    // Scaled Euclidean norm of column k below (and including) the diagonal
+    // to prevent overflow (>1e155) and underflow (<1e-155).
+    double col_max = 0.0;
+    for (std::size_t i = k; i < m; ++i) {
+      const double a_ik = std::abs(h.r(i, k));
+      if (!std::isfinite(a_ik))
+        throw std::domain_error("householder: non-finite matrix entry");
+      col_max = std::max(col_max, a_ik);
+    }
     vec v(m);
-    for (std::size_t i = k + 1; i < m; ++i) v[i] = h.r(i, k);
-    v[k] = h.r(k, k) - alpha;
-    double vtv = 0.0;
-    for (std::size_t i = k; i < m; ++i) vtv += v[i] * v[i];
-    const double beta = (vtv == 0.0) ? 0.0 : 2.0 / vtv;
+    double beta = 0.0;
+    double alpha = 0.0;
+    if (col_max > 0.0) {
+      double scaled_norm2 = 0.0;
+      for (std::size_t i = k; i < m; ++i) {
+        const double u = h.r(i, k) / col_max;
+        scaled_norm2 += u * u;
+      }
+      const double col_norm = col_max * std::sqrt(scaled_norm2);
+      alpha = (h.r(k, k) >= 0.0 ? -1.0 : 1.0) * col_norm;
+      // Scale v by col_max so v^T v stays O(1) and never overflows.
+      for (std::size_t i = k + 1; i < m; ++i) v[i] = h.r(i, k) / col_max;
+      v[k] = (h.r(k, k) - alpha) / col_max;
+      double vtv = 0.0;
+      for (std::size_t i = k; i < m; ++i) vtv += v[i] * v[i];
+      beta = (vtv == 0.0) ? 0.0 : 2.0 / vtv;
+    }
     // apply H_k to remaining columns of R
     for (std::size_t j = k; j < n; ++j) {
       double s = 0.0;
