@@ -1,6 +1,7 @@
 #include "ax/core/marc.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <gtest/gtest.h>
 #include <sstream>
