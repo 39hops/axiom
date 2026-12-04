@@ -183,4 +183,50 @@ TEST(integrate_heuristics, honest_failures) {
   EXPECT_FALSE(integrate(expr::fn("exp", x.pow(expr::num(2))), x));
   EXPECT_FALSE(
       integrate(expr::fn("sin", x) * x.pow(expr::num(-1)), x));
+  // Domain-empty expression where none of verify()'s sample points are real:
+  // must NOT silently accept a bogus candidate via checked == 0.
+  EXPECT_FALSE(integrate(
+      expr::fn("sin", expr::fn("sqrt", -x.pow(expr::num(2)) - expr::num(10))), x));
+}
+
+TEST(integrate_rational_horowitz_and_quartic, repeated_quadratic_and_resolvent_l6) {
+  // L6 seed 2100153: 2*(12*x^4 + 24*x^3 + 51*x^2 - 4)/(9*x^4 + 18*x^3 + 33*x^2 + 24*x + 16)
+  // where denominator is (3*x^2 + 3*x + 4)^2 (repeated irreducible quadratic).
+  const expr num1 = expr::num(2) * (expr::num(12) * x.pow(expr::num(4)) +
+                                    expr::num(24) * x.pow(expr::num(3)) +
+                                    expr::num(51) * x.pow(expr::num(2)) -
+                                    expr::num(4));
+  const expr den1 = expr::num(9) * x.pow(expr::num(4)) +
+                    expr::num(18) * x.pow(expr::num(3)) +
+                    expr::num(33) * x.pow(expr::num(2)) +
+                    expr::num(24) * x + expr::num(16);
+  check_roundtrip(num1 / den1, -2.0, 2.0);
+
+  // L6 seed 2100175: (80*x^4 - 128*x^3 + 53*x^2 - 10*x + 4)/(x^2*(25*x^2 - 40*x + 16))
+  const expr num2 = expr::num(80) * x.pow(expr::num(4)) -
+                    expr::num(128) * x.pow(expr::num(3)) +
+                    expr::num(53) * x.pow(expr::num(2)) -
+                    expr::num(10) * x + expr::num(4);
+  const expr den2 = x.pow(expr::num(2)) *
+                    (expr::num(25) * x.pow(expr::num(2)) -
+                     expr::num(40) * x + expr::num(16));
+  check_roundtrip(num2 / den2, 1.5, 4.0);
+
+  // Descartes cubic-resolvent quartic: product of two distinct irreducible quadratics
+  // (x^2 + x + 1)*(4*x^2 - 2*x + 3) = 4*x^4 + 2*x^3 + 5*x^2 + x + 3
+  const expr num3 = expr::num(5) * x.pow(expr::num(3)) -
+                    expr::num(3) * x.pow(expr::num(2)) +
+                    expr::num(7) * x + expr::num(2);
+  const expr den3 = expr::num(4) * x.pow(expr::num(4)) +
+                    expr::num(2) * x.pow(expr::num(3)) +
+                    expr::num(5) * x.pow(expr::num(2)) + x + expr::num(3);
+  check_roundtrip(num3 / den3, -2.0, 2.0);
+
+  // Real-irrational quadratic roots (disc > 0): 1/(x^2 - 2)
+  check_roundtrip((x.pow(expr::num(2)) - expr::num(2)).pow(expr::num(-1)), 2.0, 5.0);
+
+  // Sophie-Germain irreducible quartic over Q: (x^2 + 3)/(x^4 + 1)
+  check_roundtrip((x.pow(expr::num(2)) + expr::num(3)) /
+                      (x.pow(expr::num(4)) + expr::num(1)),
+                  -2.0, 2.0);
 }

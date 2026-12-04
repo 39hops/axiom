@@ -3,6 +3,7 @@
 #include <ax/sym/calc.hpp>
 #include <ax/sym/count_ops.hpp>
 #include <ax/sym/expand.hpp>
+#include <ax/sym/integrate.hpp>
 #include <ax/sym/oracle.hpp>
 #include <ax/sym/poly.hpp>
 #include <ax/sym/print_sstr.hpp>
@@ -202,29 +203,42 @@ std::vector<expr> i_apart(const expr& node) {
   if (!un) return {};
   const auto& [f, x] = *un;
   if (!is_rational_in(f, x)) return {};
+
+  std::vector<expr> candidates;
+  // Direct exact rational closer (Horowitz-Ostrogradsky + linear residues +
+  // quadratic atan/radical-logs + Descartes cubic-resolvent quartic split):
+  // emits a carrier-free solved antiderivative in 1 ply when univariate over Q.
+  try {
+    if (const auto closed = sym::integrate_rational(f, x)) {
+      candidates.push_back(*closed);
+    }
+  } catch (const std::exception&) {
+  }
+
+  // Retain the v1 distinct-linear-roots partial-fraction carrier rewrite as a
+  // secondary candidate so historical SymPy rule-chain replays (i_apart ->
+  // i_sum -> ...) continue to replay verbatim.
   const auto [nume, dene] = fraction_of(f, x);
   poly pn, pd;
   try {
     pn = poly::from_expr(sym::expand(nume), x);
     pd = poly::from_expr(sym::expand(dene), x);
   } catch (const std::exception&) {
-    return {};
+    return candidates;
   }
-  if (pd.degree() < 1) return {};
+  if (pd.degree() < 1) return candidates;
   auto [quo, rem] = pn.divmod(pd);
-  // factor den by distinct rational roots; v1 requires full linear split
   std::vector<ax::rational> roots;
   try {
     roots = pd.square_free().rational_roots();
   } catch (const std::exception&) {
-    return {};
+    return candidates;
   }
-  if (static_cast<int>(roots.size()) != pd.degree()) return {};
+  if (static_cast<int>(roots.size()) != pd.degree()) return candidates;
   std::sort(roots.begin(), roots.end(),
             [](const ax::rational& a, const ax::rational& b) {
               return a < b;
             });
-  // distinct linear roots: rem/pd = sum rem(r)/pd'(r) / (x - r)
   const poly pdp = pd.derivative();
   expr out = expr::num(0);
   if (quo.degree() >= 0)
@@ -238,8 +252,8 @@ std::vector<expr> i_apart(const expr& node) {
     out = out + expr::num(a) / (x - expr::num(rt));
   }
   const expr g = out;
-  if (g.same(f)) return {};
-  return {expr::integral(g, x)};
+  if (!g.same(f)) candidates.push_back(expr::integral(g, x));
+  return candidates;
 }
 
 // ------------------------------------------------------- i_log_power
@@ -349,6 +363,9 @@ std::vector<expr> i_transcend_div(const expr& node) {
   }
   if (groups.size() < 2) return {};
   expr out = expr::num(0);
+  expr closed_part = expr::num(0);
+  expr rem_integrand = expr::num(0);
+  bool any_closed_part = false;
   bool changed = false;
   for (const auto& [trans, coeff] : groups) {
     const auto [rn_e, rd_e] = fraction_of(coeff / dene, x);
@@ -372,10 +389,48 @@ std::vector<expr> i_transcend_div(const expr& node) {
       const auto& cr = r.coeff(static_cast<std::size_t>(k));
       if (!(cr == kZero)) re = re + expr::num(cr) * x.pow(expr::num(k));
     }
-    out = out + trans * qe + trans * re / rd_e;
+    const expr term_q = trans * qe;
+    const expr term_r = trans * re / rd_e;
+    out = out + term_q + term_r;
+
+    // Close elementary rational / log-power / cyclic subterms immediately so a
+    // multi-family sum over a quadratic denominator keeps <= 1 Integral carrier
+    // instead of exceeding beam width=3 under i_sum's 100*carriers HCE penalty.
+    auto try_close_term = [&](const expr& sub) -> std::optional<expr> {
+      if (sub.is_num() && sub.value() == kZero) return expr::num(0);
+      if (is_rational_in(sub, x)) {
+        if (const auto ir = sym::integrate_rational(sub, x)) return ir;
+      }
+      if (const auto lp = i_log_power(expr::integral(sub, x)); !lp.empty()) {
+        return lp.front();
+      }
+      if (const auto ic = sym::integrate(sub, x)) return ic;
+      return std::nullopt;
+    };
+    if (const auto cq_ans = try_close_term(term_q)) {
+      closed_part = closed_part + *cq_ans;
+      if (!(term_q.is_num() && term_q.value() == kZero)) any_closed_part = true;
+    } else {
+      rem_integrand = rem_integrand + term_q;
+    }
+    if (const auto cr_ans = try_close_term(term_r)) {
+      closed_part = closed_part + *cr_ans;
+      if (!(term_r.is_num() && term_r.value() == kZero)) any_closed_part = true;
+    } else {
+      rem_integrand = rem_integrand + term_r;
+    }
   }
   if (!changed || out.same(f)) return {};
-  return {expr::integral(out, x)};
+  std::vector<expr> cands;
+  if (any_closed_part) {
+    const expr fast_state =
+        (rem_integrand.is_num() && rem_integrand.value() == kZero)
+            ? closed_part
+            : closed_part + expr::integral(rem_integrand, x);
+    cands.push_back(fast_state);
+  }
+  cands.push_back(expr::integral(out, x));
+  return cands;
 }
 
 // --------------------------------------------------- i_inverse_trig
