@@ -3502,6 +3502,72 @@ std::size_t max_dedup_slots_for_block(std::uint32_t block_bytes) noexcept {
   return std::max<std::size_t>(1U, std::min<std::size_t>(slots, 64U));
 }
 
+consteval std::array<std::uint64_t, 256> make_gear_table() noexcept {
+  std::array<std::uint64_t, 256> tbl{};
+  std::uint64_t s = 0x243F6A8885A308D3ULL;
+  for (std::size_t i = 0; i < 256U; ++i) {
+    s += 0x9E3779B97F4A7C15ULL;
+    std::uint64_t z = s;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    tbl[i] = z ^ (z >> 31);
+  }
+  return tbl;
+}
+
+constexpr std::array<std::uint64_t, 256> kGearTable = make_gear_table();
+constexpr std::size_t kCdcNewlineSnapBytes = 2048U;
+
+/** Normalized two-mask Gear rolling-hash Content-Defined Chunking (FastCDC)
+    with optional strictly local forward newline-snapping (<= 2048 B) so JSONL
+    rows remain intact while cutpoints depend purely on local content bytes. */
+std::size_t find_cdc_split(std::span<const std::uint8_t> buf,
+                           std::size_t target_block_bytes,
+                           std::size_t max_chunk,
+                           bool newline_align) noexcept {
+  const std::size_t min_chunk = std::max<std::size_t>(64U, target_block_bytes / 4U);
+  if (buf.size() <= min_chunk) return buf.size();
+
+  const std::size_t normal_chunk = target_block_bytes;
+  const unsigned bits =
+      std::max<unsigned>(6U, std::bit_width(target_block_bytes) - 1U);
+  const unsigned bits_strict = std::min<unsigned>(62U, bits + 1U);
+  const unsigned bits_loose = std::max<unsigned>(5U, bits - 1U);
+  const std::uint64_t mask_strict = (~0ULL) << (64U - bits_strict);
+  const std::uint64_t mask_loose = (~0ULL) << (64U - bits_loose);
+
+  const std::size_t scan_end = std::min<std::size_t>(buf.size(), max_chunk);
+  const std::size_t start_hash = (min_chunk >= 64U) ? (min_chunk - 64U) : 0U;
+  std::uint64_t h = 0;
+  for (std::size_t pos = start_hash; pos < min_chunk; ++pos) {
+    h = (h << 1) + kGearTable[buf[pos]];
+  }
+  for (std::size_t pos = min_chunk; pos < scan_end; ++pos) {
+    h = (h << 1) + kGearTable[buf[pos]];
+    const std::uint64_t mask = (pos < normal_chunk) ? mask_strict : mask_loose;
+    if ((h & mask) == 0ULL) {
+      const std::size_t cut = pos + 1U;
+      if (newline_align) {
+        const std::size_t snap_end =
+            std::min<std::size_t>({buf.size(), max_chunk, cut + kCdcNewlineSnapBytes});
+        for (std::size_t j = cut - 1U; j < snap_end; ++j) {
+          if (buf[j] == '\n') return j + 1U;
+        }
+      }
+      return cut;
+    }
+  }
+
+  if (buf.size() < max_chunk) return buf.size();
+  if (newline_align) {
+    const std::size_t back_min = max_chunk - (max_chunk / 8U);
+    for (std::size_t pos = max_chunk; pos > back_min; --pos) {
+      if (buf[pos - 1U] == '\n') return pos;
+    }
+  }
+  return max_chunk;
+}
+
 class SpanInputStreamBuf final : public std::streambuf {
  public:
   explicit SpanInputStreamBuf(std::span<const std::uint8_t> data) noexcept {
@@ -4476,17 +4542,29 @@ StreamMeta compress_marc_stream(std::istream& in,
   }
 
   const bool is_v2 = (opts.stream_version == kStreamVersion);
+  if (!is_v2 && opts.content_defined_chunking) {
+    throw std::invalid_argument("MARB: content_defined_chunking requires stream_version == 2");
+  }
+  const bool use_cdc = is_v2 && opts.content_defined_chunking;
+  const std::size_t cdc_max_chunk =
+      std::min<std::size_t>(static_cast<std::size_t>(kMaxStreamBlockBytes),
+                            2ULL * static_cast<std::size_t>(opts.block_bytes));
+  const std::uint32_t hdr_block_bytes =
+      use_cdc ? static_cast<std::uint32_t>(cdc_max_chunk) : opts.block_bytes;
+  const std::size_t refill_target =
+      use_cdc ? (cdc_max_chunk + kCdcNewlineSnapBytes)
+              : static_cast<std::size_t>(opts.block_bytes);
   const bool has_known = (declared_raw_bytes != kUnknownStreamSize);
 
   std::vector<std::uint8_t> carry;
-  carry.reserve(opts.block_bytes + 4096U);
-  std::vector<std::uint8_t> io_buf(std::min<std::size_t>(opts.block_bytes, 65536U));
+  carry.reserve(refill_target + 4096U);
+  std::vector<std::uint8_t> io_buf(std::min<std::size_t>(refill_target, 65536U));
   bool hit_eof = false;
 
   auto read_next_from_in = [&]() -> std::vector<std::uint8_t> {
-    while (!hit_eof && carry.size() < opts.block_bytes) {
+    while (!hit_eof && carry.size() < refill_target) {
       const std::size_t want =
-          std::min<std::size_t>(io_buf.size(), opts.block_bytes - carry.size());
+          std::min<std::size_t>(io_buf.size(), refill_target - carry.size());
       in.read(reinterpret_cast<char*>(io_buf.data()), static_cast<std::streamsize>(want));
       const auto got = static_cast<std::size_t>(in.gcount());
       if (got == 0) {
@@ -4497,18 +4575,23 @@ StreamMeta compress_marc_stream(std::istream& in,
     }
     if (carry.empty()) return {};
 
-    if (!hit_eof && carry.size() == opts.block_bytes &&
+    if (!hit_eof && carry.size() == refill_target &&
         in.peek() == std::char_traits<char>::eof()) {
       hit_eof = true;
     }
 
-    std::size_t split_len = std::min<std::size_t>(carry.size(), opts.block_bytes);
-    if (opts.newline_align && (!hit_eof || carry.size() > opts.block_bytes)) {
-      const std::size_t min_split = (split_len * 3U) / 4U;
-      for (std::size_t pos = split_len; pos > min_split; --pos) {
-        if (carry[pos - 1] == '\n') {
-          split_len = pos;
-          break;
+    std::size_t split_len = 0;
+    if (use_cdc) {
+      split_len = find_cdc_split(carry, opts.block_bytes, cdc_max_chunk, opts.newline_align);
+    } else {
+      split_len = std::min<std::size_t>(carry.size(), opts.block_bytes);
+      if (opts.newline_align && (!hit_eof || carry.size() > opts.block_bytes)) {
+        const std::size_t min_split = (split_len * 3U) / 4U;
+        for (std::size_t pos = split_len; pos > min_split; --pos) {
+          if (carry[pos - 1] == '\n') {
+            split_len = pos;
+            break;
+          }
         }
       }
     }
@@ -4679,7 +4762,7 @@ StreamMeta compress_marc_stream(std::istream& in,
   hdr.push_back(static_cast<std::uint8_t>(opts.mode));
   hdr.push_back(opts.order);
   hdr.push_back(flags);
-  append_u32_le(hdr, opts.block_bytes);
+  append_u32_le(hdr, hdr_block_bytes);
   append_u32_le(hdr, static_cast<std::uint32_t>(opts.max_trie_nodes));
   append_u64_le(hdr, declared_raw_bytes);
   hdr.insert(hdr.end(), serialized_dict_hdr.begin(), serialized_dict_hdr.end());
@@ -4697,7 +4780,7 @@ StreamMeta compress_marc_stream(std::istream& in,
 
   // Bounded write-once canonical block table for depth-1 exact deduplication.
   const std::size_t max_dedup_slots =
-      (is_v2 && opts.dedup_identical_blocks) ? max_dedup_slots_for_block(opts.block_bytes) : 0U;
+      (is_v2 && opts.dedup_identical_blocks) ? max_dedup_slots_for_block(hdr_block_bytes) : 0U;
   struct CanonicalEntry {
     std::uint32_t block_index = 0;
     std::uint32_t raw_crc = 0;
@@ -4919,7 +5002,8 @@ StreamMeta compress_marc_stream(std::istream& in,
   StreamMeta meta;
   meta.mode = mode_label_base(opts.mode, opts.order) +
               (is_v2 ? dict_mode_suffix(eff_dict_mode,
-                                        opts.warm_ppmc_from_dict && eff_dict_mode != DictMode::kNone)
+                                        opts.warm_ppmc_from_dict && eff_dict_mode != DictMode::kNone) +
+                           (use_cdc ? "+cdc" : "")
                      : "+v1");
   meta.raw_bytes = total_raw;
   meta.archive_bytes = archive_bytes;

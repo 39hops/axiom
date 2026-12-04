@@ -1,6 +1,7 @@
 #include "ax/core/marc.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <gtest/gtest.h>
 #include <sstream>
@@ -606,6 +607,83 @@ TEST(MarcTest, MarbV21OversizedSingleLineNonSeekableDedupAndMalformedDict) {
   const std::uint32_t c_sub = ax::marc::crc32_combine(c_part, c_part, 2500000000ULL);
   const std::uint32_t c_4g_direct = ax::marc::crc32_combine(c_part, c_sub, 5500000000ULL);
   EXPECT_EQ(c_4g_b, c_4g_direct);
+}
+
+TEST(MARCTest, MarbV22ContentDefinedChunkingShiftInvariantDedupAndDeterminism) {
+  // Build a realistic 1.2 MB structured mathematical JSONL region A, a 290 KB
+  // intermediate region B (non-block-aligned!), and append A again after an
+  // arbitrary unaligned prefix (+137 B and +19,997 B). Fixed chunking gets 0
+  // dedup hits; Gear CDC (--cdc) re-synchronizes cutpoints inside the second A!
+  std::string region_a;
+  region_a.reserve(1250000U);
+  for (int i = 0; i < 9500; ++i) {
+    const int k = (i % 89) + 2;
+    const int m = ((i * 7) % 53) + 1;
+    region_a += "{\"id\":\"a" + std::to_string(i) +
+                "\",\"lhs\":\"(cos(" + std::to_string(k) + "*x) + " + std::to_string(m) +
+                ")**2\",\"rhs\":\"cos(" + std::to_string(k) + "*x)**2 + " +
+                std::to_string(2 * m) + "*cos(" + std::to_string(k) + "*x) + " +
+                std::to_string(m * m) + "\",\"tactic\":\"ring\",\"atoms\":{\"a1\":\"cos(" +
+                std::to_string(k) + "*x)\"}}\n";
+  }
+
+  std::string bridge_unaligned = "{\"id\":\"shift_hdr\",\"lhs\":\"x + 137\",\"rhs\":\"137 + x\",\"tactic\":\"ring\",\"atoms\":{}}\n";
+  while (bridge_unaligned.size() < 19997U) {
+    bridge_unaligned += "{\"id\":\"mid\",\"lhs\":\"sin(3*x)**2 + cos(3*x)**2\",\"rhs\":\"1\",\"tactic\":\"ring\",\"atoms\":{\"s\":\"sin(3*x)\",\"c\":\"cos(3*x)\"}}\n";
+  }
+
+  const std::string stream_str = region_a + bridge_unaligned + region_a;
+  const auto raw = to_bytes(stream_str);
+
+  // 1) Fixed 64 KiB chunking gets 0 dedup hits due to unaligned bridge offset.
+  ax::marc::StreamOptions fixed_opts;
+  fixed_opts.mode = ax::marc::Mode::kSyntaxRewritePpmc;
+  fixed_opts.order = 3;
+  fixed_opts.block_bytes = 64U * 1024U;
+  fixed_opts.dict_mode = ax::marc::DictMode::kPrefixHeaderDict;
+  fixed_opts.content_defined_chunking = false;
+  fixed_opts.threads = 4;
+  const auto [arc_fixed, meta_fixed] = ax::marc::compress_marc_framed(raw, fixed_opts);
+  EXPECT_EQ(meta_fixed.dedup_blocks, 0U);
+
+  // 2) Gear CDC (--cdc) at target 64 KiB recovers shift-invariant dedup hits and shrinks archive!
+  ax::marc::StreamOptions cdc_t1 = fixed_opts;
+  cdc_t1.content_defined_chunking = true;
+  cdc_t1.threads = 1;
+  const auto [arc_cdc1, meta_cdc1] = ax::marc::compress_marc_framed(raw, cdc_t1);
+
+  ax::marc::StreamOptions cdc_t8 = cdc_t1;
+  cdc_t8.threads = 8;
+  const auto [arc_cdc8, meta_cdc8] = ax::marc::compress_marc_framed(raw, cdc_t8);
+
+  // Bitwise multithreaded determinism (t=1 == t=8)
+  EXPECT_EQ(arc_cdc1, arc_cdc8);
+  EXPECT_EQ(meta_cdc1.blocks, meta_cdc8.blocks);
+  EXPECT_GE(meta_cdc1.dedup_blocks, 10U);
+  EXPECT_LT(arc_cdc1.size(), (arc_fixed.size() * 75U) / 100U);
+
+  // Exact streaming round-trip + MarbRandomReader arbitrary cross-CDC-boundary slices
+  {
+    const std::string arc_s(reinterpret_cast<const char*>(arc_cdc8.data()), arc_cdc8.size());
+    std::istringstream iss(arc_s, std::ios::binary);
+    std::ostringstream oss(std::ios::binary);
+    EXPECT_EQ(ax::marc::decompress_marc_stream(iss, oss, 8), raw.size());
+    EXPECT_EQ(to_bytes(oss.str()), raw);
+
+    std::istringstream riss(arc_s, std::ios::binary);
+    ax::marc::MarbRandomReader rdr(riss);
+    EXPECT_EQ(rdr.total_raw_bytes(), raw.size());
+    // Read slice spanning into the deduplicated second copy of region_a
+    const std::size_t off = region_a.size() + bridge_unaligned.size() + 123456U;
+    const auto sl = rdr.read_raw_slice(off, 150000U);
+    ASSERT_EQ(sl.size(), 150000U);
+    EXPECT_EQ(std::memcmp(sl.data(), raw.data() + off, 150000U), 0);
+  }
+
+  // v1 + content_defined_chunking must throw invalid_argument cleanly
+  ax::marc::StreamOptions bad_v1 = cdc_t1;
+  bad_v1.stream_version = ax::marc::kStreamVersionV1;
+  EXPECT_THROW((void)ax::marc::compress_marc_framed(raw, bad_v1), std::invalid_argument);
 }
 
 }  // namespace

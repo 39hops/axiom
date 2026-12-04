@@ -13,4 +13,12 @@ namespace ax::sym {
     (std::invalid_argument). */
 std::optional<expr> integrate(const expr& e, const expr& x);
 
+/** Exact univariate rational integration over Q(x): polynomial division,
+    Horowitz-Ostrogradsky (Hermite) squarefree reduction, rational-root
+    logarithmic residues, quadratic atan / real-radical logs, and Descartes
+    cubic-resolvent quartic factorization. Returns nullopt if e is not a
+    rational function of x or requires algebraic extensions beyond degree-2
+    radicals / reducible quartics. */
+std::optional<expr> integrate_rational(const expr& e, const expr& x);
+
 }  // namespace ax::sym

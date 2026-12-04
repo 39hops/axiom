@@ -7,6 +7,8 @@
 namespace ax::st {
 
 void moments::push(double x) {
+  if (!std::isfinite(x))
+    throw std::invalid_argument("moments::push: non-finite observation");
   const double n1 = static_cast<double>(n);
   ++n;
   const double nn = static_cast<double>(n);
@@ -52,6 +54,9 @@ double quantile(std::vector<double> xs, double p) {
   if (xs.empty()) throw std::invalid_argument("quantile: empty data");
   if (!(p >= 0.0 && p <= 1.0))
     throw std::invalid_argument("quantile: p must be in [0,1]");
+  for (const double v : xs)
+    if (!std::isfinite(v))
+      throw std::invalid_argument("quantile: non-finite element");
   std::sort(xs.begin(), xs.end());
   const double h = (static_cast<double>(xs.size()) - 1.0) * p;
   const std::size_t lo = static_cast<std::size_t>(h);
@@ -63,6 +68,9 @@ double quantile(std::vector<double> xs, double p) {
 std::vector<double> quantiles(std::vector<double> xs,
                               std::span<const double> ps) {
   if (xs.empty()) throw std::invalid_argument("quantiles: empty data");
+  for (const double v : xs)
+    if (!std::isfinite(v))
+      throw std::invalid_argument("quantiles: non-finite element");
   std::sort(xs.begin(), xs.end());
   std::vector<double> out;
   out.reserve(ps.size());
@@ -86,7 +94,11 @@ la::mat covariance(const la::mat& x) {
   if (n < 2) throw std::invalid_argument("covariance: requires >= 2 rows");
   std::vector<double> mean(d, 0.0);
   for (std::size_t i = 0; i < n; ++i)
-    for (std::size_t j = 0; j < d; ++j) mean[j] += x(i, j);
+    for (std::size_t j = 0; j < d; ++j) {
+      if (!std::isfinite(x(i, j)))
+        throw std::invalid_argument("covariance: non-finite entry");
+      mean[j] += x(i, j);
+    }
   for (double& m : mean) m /= static_cast<double>(n);
   la::mat c(d, d);
   for (std::size_t i = 0; i < n; ++i) {
@@ -109,10 +121,20 @@ la::mat correlation(const la::mat& x) {
   la::mat c = covariance(x);
   const std::size_t d = c.rows();
   std::vector<double> sd(d);
-  for (std::size_t i = 0; i < d; ++i) sd[i] = std::sqrt(c(i, i));
+  for (std::size_t i = 0; i < d; ++i) {
+    if (!(c(i, i) > 0.0))
+      throw std::domain_error("correlation: zero-variance column");
+    sd[i] = std::sqrt(c(i, i));
+  }
   la::mat r(d, d);
-  for (std::size_t a = 0; a < d; ++a)
-    for (std::size_t b = 0; b < d; ++b) r(a, b) = c(a, b) / (sd[a] * sd[b]);
+  for (std::size_t a = 0; a < d; ++a) {
+    r(a, a) = 1.0;
+    for (std::size_t b = a + 1; b < d; ++b) {
+      const double rab = std::clamp(c(a, b) / (sd[a] * sd[b]), -1.0, 1.0);
+      r(a, b) = rab;
+      r(b, a) = rab;
+    }
+  }
   return r;
 }
 

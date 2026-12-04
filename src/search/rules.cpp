@@ -2,7 +2,9 @@
 
 #include <ax/search/action.hpp>
 #include <ax/sym/calc.hpp>
+#include <ax/sym/count_ops.hpp>
 #include <ax/sym/expand.hpp>
+#include <ax/sym/integrate.hpp>
 #include <ax/sym/oracle.hpp>
 
 #include <functional>
@@ -299,6 +301,34 @@ std::vector<expr> i_usub(const expr& node) {
   const auto u = unpack_i(node);
   if (!u) return {};
   const auto& [f, x] = *u;
+  const std::size_t f_ops = sym::count_ops(f);
+
+  // On large pure univariate rational functions (ops > 20, e.g. degree-4 L6
+  // rational quotients), i_apart's exact Horowitz-Ostrogradsky + resolvent
+  // integrator closes directly without burning seconds in canonical(f / dg).
+  if (f_ops > 20) {
+    const std::function<bool(const expr&)> pure_rat = [&](const expr& q) {
+      switch (q.k()) {
+        case sym::kind::num:
+          return true;
+        case sym::kind::sym:
+          return q.same(x);
+        case sym::kind::fn:
+          return false;
+        case sym::kind::add:
+        case sym::kind::mul:
+          for (const expr& a : q.args())
+            if (!pure_rat(a)) return false;
+          return true;
+        case sym::kind::pow:
+          return pure_rat(q.args()[0]) && q.args()[1].is_num() &&
+                 q.args()[1].value().den() == ax::bigint(1);
+      }
+      return false;
+    };
+    if (pure_rat(f) && sym::integrate_rational(f, x).has_value()) return {};
+  }
+
   std::vector<expr> cands;
   usub_candidates(f, x, cands);
   std::vector<expr> uniq;
@@ -308,6 +338,23 @@ std::vector<expr> i_usub(const expr& node) {
     for (const expr& q : uniq) dup = dup || q.same(g);
     if (!dup) uniq.push_back(g);
   }
+
+  // Collect x-dependent transcendental fn atoms in f for fast deterministic
+  // pre-screening on large mixed integrands (f_ops > 25).
+  std::vector<expr> trans_atoms;
+  if (f_ops > 25) {
+    const std::function<void(const expr&)> collect_tr = [&](const expr& e) {
+      if (e.is_fn() && e.args().size() == 1 && e.name() != "sqrt" &&
+          contains(e.args()[0], x)) {
+        bool seen = false;
+        for (const expr& t : trans_atoms) seen = seen || t.same(e);
+        if (!seen) trans_atoms.push_back(e);
+      }
+      for (const expr& a : e.args()) collect_tr(a);
+    };
+    collect_tr(f);
+  }
+
   std::vector<expr> out;
   for (const expr& g : uniq) {
     const expr dg = sym::diff(g, x);
@@ -370,6 +417,22 @@ std::vector<expr> i_usub(const expr& node) {
       if (contains(q, x) || !contains(q, kU)) return std::nullopt;
       return q;
     };
+
+    // Deterministic structural pre-screen on large mixed expressions: if an
+    // x-dependent transcendental atom T = fn(arg) in f appears in neither g nor
+    // dg, and arg cannot become x-free under u = g, canonical(f / dg) cannot
+    // eliminate x from T.
+    if (!trans_atoms.empty()) {
+      bool impossible = false;
+      for (const expr& tr : trans_atoms) {
+        if (contains(g, tr) || contains(dg, tr)) continue;
+        if (!match(tr.args()[0]).has_value()) {
+          impossible = true;
+          break;
+        }
+      }
+      if (impossible) continue;
+    }
     auto q = match(sym::canonical(f / dg, x));
     if (!q && dg.is_add()) {
       // sympy's together: dg with embedded fractions (sqrt(5)/(2*sqrt(x))

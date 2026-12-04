@@ -162,16 +162,32 @@ bool solve_biquadratic(const rational& r3, const rational& r2,
   solve_quadratic(rational(bigint(1)), r2, r0, zroots, zapprox);
   const expr half = expr::num(rational(bigint(1), bigint(2)));
   for (const expr& zr : zroots) {
+    if (zr.is_num() && zr.value().is_zero()) {
+      exact.push_back(expr::num(0));
+      exact.push_back(expr::num(0));
+      continue;
+    }
+    if (zr.is_num()) {
+      if (zr.value() > kzero) {
+        exact.push_back(zr.pow(half));
+        exact.push_back(-(zr.pow(half)));
+      } else {
+        const double v = to_double(zr.value());
+        approx.emplace_back(0.0, std::sqrt(-v));
+        approx.emplace_back(0.0, -std::sqrt(-v));
+      }
+      continue;
+    }
     const double v = zr.eval();
     if (v > 0.0) {
       exact.push_back(zr.pow(half));
       exact.push_back(-(zr.pow(half)));
-    } else if (v == 0.0) {
+    } else if (v == 0.0 && r0.is_zero()) {
       exact.push_back(expr::num(0));
       exact.push_back(expr::num(0));
     } else {  // x^2 = negative real -> pure imaginary pair
-      approx.emplace_back(0.0, std::sqrt(-v));
-      approx.emplace_back(0.0, -std::sqrt(-v));
+      approx.emplace_back(0.0, std::sqrt(std::max(0.0, -v)));
+      approx.emplace_back(0.0, -std::sqrt(std::max(0.0, -v)));
     }
   }
   for (auto z : zapprox) {

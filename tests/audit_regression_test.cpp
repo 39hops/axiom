@@ -13,6 +13,7 @@
 #include <ax/num/quad.hpp>
 #include <ax/num/root.hpp>
 #include <ax/search/search.hpp>
+#include <ax/st/desc.hpp>
 #include <ax/st/dist.hpp>
 #include <ax/st/htest.hpp>
 #include <ax/st/mcmc.hpp>
@@ -372,6 +373,58 @@ TEST(AuditSym, RischDegreeCapAndParseAxp3Overflow) {
   blob.append(reinterpret_cast<const char*>(&huge_dim), 8);
   blob.append(reinterpret_cast<const char*>(&huge_dim), 8);
   EXPECT_THROW((void)ax::nn::ib::core::parse_axp3(blob), std::runtime_error);
+}
+
+TEST(AuditExactness20261203, BrentUnderflowAndNanBisectOverflowHouseholderScaleAndQuantileNan) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  // 1) brent: fa * fb underflows to 0.0 when fa = fb = 1e-200 (same sign!); must reject.
+  EXPECT_THROW((void)ax::num::brent([](double) { return 1e-200; }, 0.0, 1.0),
+               std::invalid_argument);
+  EXPECT_THROW((void)ax::num::brent([nan](double) { return nan; }, 0.0, 1.0),
+               std::invalid_argument);
+  // newton: non-finite derivative must throw rather than step = 0 -> converged = true.
+  EXPECT_THROW(
+      (void)ax::num::newton([](double) { return 1.0; },
+                            [](double) { return std::numeric_limits<double>::infinity(); },
+                            0.0),
+      std::runtime_error);
+  // bisect: midpoint near DBL_MAX must not overflow a + b.
+  const auto br = ax::num::bisect([](double z) { return z - 1.2e308; },
+                                  1.0e308, 1.5e308, 1e295, 80);
+  EXPECT_TRUE(br.converged);
+  EXPECT_NEAR(br.x / 1e308, 1.2, 1e-6);
+
+  // 2) householder QR / lstsq at extreme 1e160 and 1e-160 scales (no norm^2 overflow/underflow).
+  for (const double scale : {1e160, 1e-160}) {
+    ax::la::mat A(3, 2);
+    A(0, 0) = 3.0 * scale; A(0, 1) = 1.0 * scale;
+    A(1, 0) = 4.0 * scale; A(1, 1) = 2.0 * scale;
+    A(2, 0) = 0.0;         A(2, 1) = 1.0 * scale;
+    ax::la::vec b({5.0 * scale, 8.0 * scale, 2.0 * scale});
+    const ax::la::vec sol = ax::la::lstsq(A, b);
+    EXPECT_TRUE(std::isfinite(sol[0]) && std::isfinite(sol[1]));
+    EXPECT_NEAR(sol[0], 1.0, 1e-10);
+    EXPECT_NEAR(sol[1], 2.0, 1e-10);
+  }
+
+  // 3) quantile / moments / correlation NaN & zero-variance safety.
+  EXPECT_THROW((void)ax::st::quantile({1.0, nan, 3.0}, 0.5), std::invalid_argument);
+  ax::st::moments mom;
+  EXPECT_THROW(mom.push(nan), std::invalid_argument);
+  ax::la::mat zcol(3, 2);
+  zcol(0, 0) = 1.0; zcol(1, 0) = 1.0; zcol(2, 0) = 1.0;
+  zcol(0, 1) = 1.0; zcol(1, 1) = 2.0; zcol(2, 1) = 3.0;
+  EXPECT_THROW((void)ax::st::correlation(zcol), std::domain_error);
+
+  // 4) poly::rational_roots content normalization on >64-bit scaled integer polynomial.
+  const expr x = expr::symbol("x");
+  const bigint huge("1000000000000000000000000000000");  // 10^30 > 2^64
+  const ax::sym::poly scaled =
+      ax::sym::poly({rational(huge)}) *
+      ax::sym::poly({rational(bigint(-3)), rational(bigint(1))}) *
+      ax::sym::poly({rational(bigint(5)), rational(bigint(2))});
+  const auto rts = scaled.rational_roots();
+  ASSERT_EQ(rts.size(), 2u);
 }
 
 }  // namespace
