@@ -900,7 +900,7 @@ verdict verify_antiderivative(const expr& integrand, const expr& candidate,
   if (!x.is_sym())
     throw std::invalid_argument("verify_antiderivative: x must be a symbol");
   try {
-    work_budget_scope budget(std::chrono::milliseconds(1500));
+    work_budget_scope budget(std::chrono::milliseconds(15000));
     return equivalent_mod_const(candidate, integrand, x);
   } catch (const std::exception&) {
     return verdict::undecided;
