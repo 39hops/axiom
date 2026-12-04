@@ -686,4 +686,61 @@ TEST(MARCTest, MarbV22ContentDefinedChunkingShiftInvariantDedupAndDeterminism) {
   EXPECT_THROW((void)ax::marc::compress_marc_framed(raw, bad_v1), std::invalid_argument);
 }
 
+TEST(MarcStreamTest, MarbV23SubBlockCdcSubtreeAnchoringLongShiftedDerivations) {
+  // Construct a multi-block derivation corpus with long (> 1200 B) cells whose
+  // recurring algebraic subtrees appear at shifted interior offsets across rows
+  // and blocks (exercising sub-block CDC subtree anchoring + 32K-way index).
+  std::string stream_txt;
+  stream_txt.reserve(280000);
+  const std::string motif_a =
+      "(sin(3*x**2 + 7*x - 5)**2 + cos(3*x**2 + 7*x - 5)**2 - 1)";
+  const std::string motif_b =
+      "Integral((15*x**4 + 6*x - 3)/(x**5 + x**2 - x + 3), x)";
+  const std::string motif_c =
+      "((x**3 + 2*x + 5)*(x**2 - 4*x + 7) - (x**5 - 4*x**4 + 9*x**3))";
+
+  for (int r = 0; r < 220; ++r) {
+    std::string steps = "\"[";
+    // Vary prefix length per row so interior subtrees shift across odd/even offsets!
+    steps += "step_" + std::to_string(r * 13 + 7) + " => ";
+    for (int s = 0; s < 18; ++s) {
+      if (s > 0) steps += " ; ";
+      const int pick = (r + s) % 3;
+      const std::string& m = (pick == 0) ? motif_a : ((pick == 1) ? motif_b : motif_c);
+      steps += "c_" + std::to_string((r * 7 + s * 11) % 97) + "*" + m;
+    }
+    steps += "]\"";
+    stream_txt += "{\"id\": " + std::to_string(r) +
+                  ", \"lhs\": \"expr_" + std::to_string(r) +
+                  "\", \"rhs\": \"ans_" + std::to_string(r % 19) +
+                  "\", \"steps\": " + steps + "}\n";
+  }
+  const auto raw = to_bytes(stream_txt);
+  ASSERT_GT(raw.size(), 250000U);
+
+  for (auto dmode : {ax::marc::DictMode::kBlock0Seed,
+                     ax::marc::DictMode::kPrefixHeaderDict,
+                     ax::marc::DictMode::kGlobalHeaderDict}) {
+    ax::marc::StreamOptions o1;
+    o1.block_bytes = 32768;
+    o1.dict_mode = dmode;
+    o1.content_defined_chunking = true;
+    o1.threads = 1;
+
+    ax::marc::StreamOptions o4 = o1;
+    o4.threads = 4;
+
+    auto [arc1, meta1] = ax::marc::compress_marc_framed(raw, o1);
+    auto [arc4, meta4] = ax::marc::compress_marc_framed(raw, o4);
+    EXPECT_EQ(arc1, arc4) << "Deterministic parallel archive mismatch";
+    EXPECT_LT(arc1.size(), raw.size() / 6U);
+
+    const std::string arc_s(reinterpret_cast<const char*>(arc1.data()), arc1.size());
+    std::istringstream iss(arc_s, std::ios::binary);
+    std::ostringstream oss(std::ios::binary);
+    EXPECT_EQ(ax::marc::decompress_marc_stream(iss, oss, 4), raw.size());
+    EXPECT_EQ(to_bytes(oss.str()), raw);
+  }
+}
+
 }  // namespace
