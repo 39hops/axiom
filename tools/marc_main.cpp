@@ -103,6 +103,7 @@ ax::marc::DictMode parse_dict_mode(const std::string& s) {
   if (s == "prefix") return ax::marc::DictMode::kPrefixHeaderDict;
   if (s == "block0") return ax::marc::DictMode::kBlock0Seed;
   if (s == "global") return ax::marc::DictMode::kGlobalHeaderDict;
+  if (s == "auto") return ax::marc::DictMode::kAuto;
   throw std::invalid_argument("unknown --dict-mode: " + s);
 }
 

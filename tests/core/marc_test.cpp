@@ -743,4 +743,43 @@ TEST(MarcStreamTest, MarbV23SubBlockCdcSubtreeAnchoringLongShiftedDerivations) {
   }
 }
 
+TEST(MarcStreamTest, MarbV24AdaptiveAutoDictModeAndSingleBlockBypass) {
+  std::string small_rows;
+  for (int i = 0; i < 40; ++i) {
+    small_rows += "{\"id\":" + std::to_string(i) +
+                  ",\"lhs\":\"(x + " + std::to_string(i + 1) + ")**2\""
+                  ",\"rhs\":\"x**2 + " + std::to_string(2 * (i + 1)) + "*x + " +
+                  std::to_string((i + 1) * (i + 1)) + "\"}\n";
+  }
+  const auto small_raw = to_bytes(small_rows);
+
+  // 1) Single-block input under kAuto or kPrefixHeaderDict skips MSHD header overhead!
+  ax::marc::StreamOptions single_opts;
+  single_opts.block_bytes = 65536;
+  single_opts.dict_mode = ax::marc::DictMode::kAuto;
+  single_opts.content_defined_chunking = true;
+  auto [s_arc, s_meta] = ax::marc::compress_marc_framed(small_raw, single_opts);
+  EXPECT_EQ(s_meta.blocks, 1U);
+  EXPECT_EQ(s_meta.shared_dict_bytes, 0U);
+  EXPECT_EQ(ax::marc::decompress_marc(s_arc), small_raw);
+
+  // 2) Multi-block homogeneous JSONL under kAuto selects zero-header Block0Seed!
+  std::string multi_hom;
+  for (int rep = 0; rep < 30; ++rep) multi_hom += small_rows;
+  const auto hom_raw = to_bytes(multi_hom);
+  ax::marc::StreamOptions hom_opts;
+  hom_opts.block_bytes = 8192;
+  hom_opts.dict_mode = ax::marc::DictMode::kAuto;
+  hom_opts.content_defined_chunking = true;
+  hom_opts.threads = 4;
+  auto [h_arc, h_meta] = ax::marc::compress_marc_framed(hom_raw, hom_opts);
+  EXPECT_GT(h_meta.blocks, 3U);
+  EXPECT_EQ(h_meta.shared_dict_bytes, 0U);
+  EXPECT_EQ(ax::marc::decompress_marc(h_arc), hom_raw);
+  std::string h_str(reinterpret_cast<const char*>(h_arc.data()), h_arc.size());
+  std::istringstream hiss(h_str, std::ios::binary);
+  ax::marc::MarbRandomReader hrdr(hiss);
+  EXPECT_EQ(hrdr.dict_mode(), ax::marc::DictMode::kBlock0Seed);
+}
+
 }  // namespace

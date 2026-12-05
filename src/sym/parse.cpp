@@ -19,11 +19,12 @@ struct carrier_spec {
   std::size_t min_args;
   std::size_t max_args;
 };
-constexpr std::array<carrier_spec, 4> kCarriers = {{
+constexpr std::array<carrier_spec, 5> kCarriers = {{
     {"Integral", 2, 8},
     {"Derivative", 2, 8},
     {"Subs", 3, 3},
-    {"Eq", 2, 2}}};  // ODE rows (L9): Eq(lhs, rhs) carrier
+    {"Eq", 2, 2},
+    {"RootSum", 3, 3}}};  // ODE rows (L9): Eq(lhs, rhs); Lazard-Rioboo-Trager: RootSum(S(t), t, body)
 
 constexpr std::array<std::string_view, 4> kRejectedAtoms = {"oo", "zoo",
                                                            "nan", "I"};

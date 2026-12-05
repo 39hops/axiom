@@ -1735,12 +1735,12 @@ inline bool is_math_subtree_delim(char c) noexcept {
 void extract_cdc_subtrees(std::string_view val,
                           std::vector<std::string_view>& out) {
   out.clear();
-  if (val.size() < 28U) return;
+  if (val.size() < 38U) return;
   if (val.size() <= 96U) {
     out.push_back(val);
     return;
   }
-  constexpr std::size_t kMinSub = 28U;
+  constexpr std::size_t kMinSub = 38U;
   constexpr std::size_t kMaxSub = 192U;
   constexpr std::uint64_t kSubGearMask = (~0ULL) << 59U;  // ~32 B expected post-min scan
   std::size_t start = 0;
@@ -1790,7 +1790,7 @@ struct LongSubtreeTable {
   static constexpr std::size_t kSets = 4096;
   static constexpr std::size_t kWays = 2;
   static constexpr std::size_t kMaskSets = kSets - 1;
-  static constexpr std::size_t kMinMatch = 24;
+  static constexpr std::size_t kMinMatch = 28;
 
   struct Slot {
     std::uint32_t gen = 0;
@@ -1911,7 +1911,7 @@ struct SharedSubtreeTable {
   static constexpr std::size_t kSets = 8192;
   static constexpr std::size_t kWays = 4;
   static constexpr std::size_t kMaskSets = kSets - 1;
-  static constexpr std::size_t kMinMatch = 28;
+  static constexpr std::size_t kMinMatch = 38;
 
   struct Entry {
     bool valid = false;
@@ -3601,6 +3601,9 @@ std::string dict_mode_suffix(DictMode dm, bool warm_ppmc) {
     case DictMode::kGlobalHeaderDict:
       s = "+dict_global";
       break;
+    case DictMode::kAuto:
+      s = "+dict_auto";
+      break;
   }
   if (warm_ppmc) s += "_warm";
   return s;
@@ -3999,8 +4002,8 @@ std::optional<SharedDict> mine_shared_dict(std::span<const std::uint8_t> sample,
         }
       };
       append_dedup_candidates(ranked_cands);
-      // Only fill unscored fallback prefixes in Block0Seed (where header byte cost is 0).
-      if (is_block0) {
+      // Fill remaining half-arena with high-value prefix expressions when CDC subtrees are sparse.
+      if (is_block0 || d.subtree_arena.size() < cap / 2U) {
         append_dedup_candidates(expr_candidates);
       }
     }
@@ -4846,6 +4849,71 @@ StreamMeta compress_marc_stream(std::istream& in,
       if (!shared_dict.has_value()) {
         eff_dict_mode = DictMode::kNone;
       }
+    } else if (eff_dict_mode == DictMode::kAuto) {
+      // Adaptive v2.4 selection with bounded 2-block lookahead (zero wire-format bump):
+      for (std::size_t k = 0; k < 2U; ++k) {
+        auto blk = read_next_from_in();
+        if (blk.empty()) break;
+        prefetched_blocks.push_back(std::move(blk));
+      }
+      if (prefetched_blocks.size() <= 1U &&
+          in.peek() == std::char_traits<char>::eof()) {
+        eff_dict_mode = DictMode::kNone;
+      } else {
+        auto first_line_schema = [](std::span<const std::uint8_t> buf)
+            -> std::optional<std::vector<std::string_view>> {
+          std::size_t eol = 0;
+          while (eol < buf.size() && buf[eol] != '\n') ++eol;
+          if (eol == 0 || eol >= buf.size()) return std::nullopt;
+          auto sp = parse_jsonl_row_spans(buf.subspan(0, eol + 1U));
+          if (!sp.has_value() || sp->seps.size() < 2U) return std::nullopt;
+          return sp->seps;
+        };
+        auto last_line_schema = [](std::span<const std::uint8_t> buf)
+            -> std::optional<std::vector<std::string_view>> {
+          if (buf.empty()) return std::nullopt;
+          std::size_t end = buf.size();
+          if (buf[end - 1U] == '\n') --end;
+          std::size_t beg = end;
+          while (beg > 0 && buf[beg - 1U] != '\n') --beg;
+          if (beg >= buf.size()) return std::nullopt;
+          const std::size_t ln = std::min<std::size_t>(buf.size() - beg, end - beg + 1U);
+          auto sp = parse_jsonl_row_spans(buf.subspan(beg, ln));
+          if (!sp.has_value() || sp->seps.size() < 2U) return std::nullopt;
+          return sp->seps;
+        };
+        const auto s0 = first_line_schema(prefetched_blocks.front());
+        const auto s1 = last_line_schema(prefetched_blocks.back());
+        bool same_schema = (s0.has_value() && s1.has_value() && s0->size() == s1->size());
+        if (same_schema) {
+          for (std::size_t c = 0; c + 1U < s0->size(); ++c) {
+            if ((*s0)[c] != (*s1)[c]) {
+              same_schema = false;
+              break;
+            }
+          }
+        }
+        if (same_schema) {
+          eff_dict_mode = DictMode::kBlock0Seed;
+        } else {
+          eff_dict_mode = DictMode::kPrefixHeaderDict;
+          const std::size_t target_sample = 262144U;
+          std::vector<std::uint8_t> prefix_sample;
+          prefix_sample.reserve(target_sample);
+          for (const auto& b : prefetched_blocks) {
+            const std::size_t take =
+                std::min<std::size_t>(b.size(), target_sample - prefix_sample.size());
+            prefix_sample.insert(prefix_sample.end(),
+                                 b.begin(), b.begin() + static_cast<std::ptrdiff_t>(take));
+            if (prefix_sample.size() >= target_sample) break;
+          }
+          shared_dict = mine_shared_dict(
+              prefix_sample, opts.mode, opts.order, eff_dict_mode,
+              opts.warm_ppmc_from_dict, opts.shared_subtree_cap,
+              opts.max_trie_nodes, opts.high_entropy_bailout);
+          if (!shared_dict.has_value()) eff_dict_mode = DictMode::kNone;
+        }
+      }
     } else {
       // Single-pass bounded lookahead (kAtomsOnly or kPrefixHeaderDict): read Block 0 (+ Block 1 if small).
       const std::size_t target_sample = 262144U;
@@ -4857,21 +4925,27 @@ StreamMeta compress_marc_stream(std::istream& in,
         prefetched_blocks.push_back(std::move(blk));
         if (opts.block_bytes >= target_sample) break;
       }
-      std::vector<std::uint8_t> prefix_sample;
-      prefix_sample.reserve(std::min<std::size_t>(buffered_bytes, target_sample));
-      for (const auto& b : prefetched_blocks) {
-        const std::size_t take =
-            std::min<std::size_t>(b.size(), target_sample - prefix_sample.size());
-        prefix_sample.insert(prefix_sample.end(),
-                             b.begin(), b.begin() + static_cast<std::ptrdiff_t>(take));
-        if (prefix_sample.size() >= target_sample) break;
-      }
-      shared_dict = mine_shared_dict(
-          prefix_sample, opts.mode, opts.order, eff_dict_mode,
-          opts.warm_ppmc_from_dict, opts.shared_subtree_cap,
-          opts.max_trie_nodes, opts.high_entropy_bailout);
-      if (!shared_dict.has_value()) {
+      if (prefetched_blocks.size() <= 1U &&
+          in.peek() == std::char_traits<char>::eof()) {
+        // Single-block stream: omit redundant MSHD header dictionary completely!
         eff_dict_mode = DictMode::kNone;
+      } else {
+        std::vector<std::uint8_t> prefix_sample;
+        prefix_sample.reserve(std::min<std::size_t>(buffered_bytes, target_sample));
+        for (const auto& b : prefetched_blocks) {
+          const std::size_t take =
+              std::min<std::size_t>(b.size(), target_sample - prefix_sample.size());
+          prefix_sample.insert(prefix_sample.end(),
+                               b.begin(), b.begin() + static_cast<std::ptrdiff_t>(take));
+          if (prefix_sample.size() >= target_sample) break;
+        }
+        shared_dict = mine_shared_dict(
+            prefix_sample, opts.mode, opts.order, eff_dict_mode,
+            opts.warm_ppmc_from_dict, opts.shared_subtree_cap,
+            opts.max_trie_nodes, opts.high_entropy_bailout);
+        if (!shared_dict.has_value()) {
+          eff_dict_mode = DictMode::kNone;
+        }
       }
     }
 
