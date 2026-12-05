@@ -1,7 +1,9 @@
 // Integration. Oracle: diff(integrate(f)) numerically equals f at sample
 // points (never trusts a copied antiderivative).
 #include <ax/sym/calc.hpp>
+#include <ax/sym/expand.hpp>
 #include <ax/sym/integrate.hpp>
+#include <ax/sym/parse.hpp>
 
 #include <gtest/gtest.h>
 
@@ -229,4 +231,108 @@ TEST(integrate_rational_horowitz_and_quartic, repeated_quadratic_and_resolvent_l
   check_roundtrip((x.pow(expr::num(2)) + expr::num(3)) /
                       (x.pow(expr::num(4)) + expr::num(1)),
                   -2.0, 2.0);
+}
+
+TEST(integrate_symbolic_verify_and_rothstein_trager,
+     certifies_symbolically_and_rejects_sample_vanishing_perturbation) {
+  const expr f = x;
+  const expr exact_anti =
+      expr::num(ax::rational(ax::bigint(1), ax::bigint(2))) * x.pow(expr::num(2));
+  EXPECT_EQ(verify_antiderivative(f, exact_anti + expr::num(7), x),
+            verdict::equivalent);
+
+  // Construct polynomial P(x) vanishing identically at all 7 legacy sample
+  // points {31/100, 67/100, -43/100, 172/100, 294/100, -137/100, 413/100}.
+  // Adding int(P(x) dx) to exact_anti would have fooled a 7-point numerical
+  // derivative check with 0.0 pointwise residual, yet must be REJECTED!
+  const long long num_pts[7] = {31, 67, -43, 172, 294, -137, 413};
+  expr vanish = expr::num(1);
+  for (long long n : num_pts) {
+    vanish = vanish * (x - expr::num(ax::rational(ax::bigint(n), ax::bigint(100))));
+  }
+  const auto vanish_int = integrate(expand(vanish), x);
+  ASSERT_TRUE(vanish_int.has_value());
+  const expr spoof_anti = exact_anti + (*vanish_int);
+  EXPECT_EQ(verify_antiderivative(f, spoof_anti, x), verdict::not_equivalent);
+
+  // Rational cancellation of free atoms: d/dx atan(sin(x)/cos(x)) =
+  // ((cos^2 + sin^2)/cos^2) / (1 + sin^2/cos^2) == 1 identically as a rational
+  // function of (sin(x), cos(x)), so symbolic canonicalization proves EQUIVALENT:
+  const expr rat_trig_cand =
+      expr::fn("atan", expr::fn("sin", x) / expr::fn("cos", x));
+  EXPECT_EQ(verify_antiderivative(expr::num(1), rat_trig_cand, x),
+            verdict::equivalent);
+
+  // Uninterpretable / uncertified candidate where canonicalization cannot prove
+  // zero and numerical witnesses cannot refute returns UNDECIDED (never EQUIVALENT):
+  const expr undecided_cand = expr::fn("opaque_antideriv", x);
+  EXPECT_EQ(verify_antiderivative(expr::num(1), undecided_cand, x),
+            verdict::undecided);
+}
+
+TEST(integrate_symbolic_verify_and_rothstein_trager,
+     rothstein_trager_irreducible_cubic_quintic_and_mixed) {
+  // 1) Irreducible cubic logarithmic integral: (6*x^2 + 4)/(x^3 + 2*x + 5)
+  const expr f_cubic =
+      (expr::num(6) * x.pow(expr::num(2)) + expr::num(4)) /
+      (x.pow(expr::num(3)) + expr::num(2) * x + expr::num(5));
+  const auto a_cubic = integrate_rational(f_cubic, x);
+  ASSERT_TRUE(a_cubic.has_value());
+  EXPECT_EQ(verify_antiderivative(f_cubic, *a_cubic, x), verdict::equivalent);
+  check_roundtrip(f_cubic, -1.0, 2.0);
+
+  // 2) Degree-6 unfactored product of two distinct irreducible cubics:
+  //    2*(3*x^2 + 1)/(x^3 + x + 1) - 5*(3*x^2 - 2)/(x^3 - 2*x + 4)
+  const expr c1 = x.pow(expr::num(3)) + x + expr::num(1);
+  const expr c2 = x.pow(expr::num(3)) - expr::num(2) * x + expr::num(4);
+  const expr num6 = expand(
+      expr::num(2) * (expr::num(3) * x.pow(expr::num(2)) + expr::num(1)) * c2 -
+      expr::num(5) * (expr::num(3) * x.pow(expr::num(2)) - expr::num(2)) * c1);
+  const expr den6 = expand(c1 * c2);
+  const expr f_deg6 = num6 / den6;
+  const auto a_deg6 = integrate_rational(f_deg6, x);
+  ASSERT_TRUE(a_deg6.has_value());
+  EXPECT_EQ(verify_antiderivative(f_deg6, *a_deg6, x), verdict::equivalent);
+  check_roundtrip(f_deg6, 0.2, 2.5);
+
+  // 3) Irreducible quintic over Q: 7*(5*x^4 + 2*x - 1)/(x^5 + x^2 - x + 3)
+  const expr f_quintic =
+      expr::num(7) * (expr::num(5) * x.pow(expr::num(4)) + expr::num(2) * x -
+                      expr::num(1)) /
+      (x.pow(expr::num(5)) + x.pow(expr::num(2)) - x + expr::num(3));
+  const auto a_quintic = integrate_rational(f_quintic, x);
+  ASSERT_TRUE(a_quintic.has_value());
+  EXPECT_EQ(verify_antiderivative(f_quintic, *a_quintic, x),
+            verdict::equivalent);
+  check_roundtrip(f_quintic, 0.2, 2.0);
+
+  // 4) Mixed degree-5 unfactored denominator (x^3 + x + 1)*(x^2 + 1):
+  //    (3*x^2 + 1)/(x^3 + x + 1) + 1/(x^2 + 1) -> log(x^3 + x + 1) + atan(x)
+  const expr q_quad = x.pow(expr::num(2)) + expr::num(1);
+  const expr f_mixed5 =
+      expand((expr::num(3) * x.pow(expr::num(2)) + expr::num(1)) * q_quad + c1) /
+      expand(c1 * q_quad);
+  const auto a_mixed5 = integrate_rational(f_mixed5, x);
+  ASSERT_TRUE(a_mixed5.has_value());
+  EXPECT_EQ(verify_antiderivative(f_mixed5, *a_mixed5, x), verdict::equivalent);
+  check_roundtrip(f_mixed5, 0.2, 2.0);
+
+  // 5) Real-radical depressed biquadratic (tau2 < 0): (x^2 + 2)/(x^4 - 4*x^2 + 1)
+  const expr f_real_biq =
+      (x.pow(expr::num(2)) + expr::num(2)) /
+      (x.pow(expr::num(4)) - expr::num(4) * x.pow(expr::num(2)) + expr::num(1));
+  const auto a_real_biq = integrate_rational(f_real_biq, x);
+  ASSERT_TRUE(a_real_biq.has_value());
+  EXPECT_EQ(verify_antiderivative(f_real_biq, *a_real_biq, x),
+            verdict::equivalent);
+  check_roundtrip(f_real_biq, 2.5, 4.5);
+
+  // 6) Product-of-sums linear expansion fallback in integrate():
+  const expr f_prod_sum =
+      (x + expr::num(1)) * (expr::fn("sin", x) + expr::fn("exp", x));
+  const auto a_prod_sum = integrate(f_prod_sum, x);
+  ASSERT_TRUE(a_prod_sum.has_value());
+  EXPECT_EQ(verify_antiderivative(f_prod_sum, *a_prod_sum, x),
+            verdict::equivalent);
+  check_roundtrip(f_prod_sum, -1.5, 1.5);
 }

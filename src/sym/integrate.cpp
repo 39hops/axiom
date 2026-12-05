@@ -1,5 +1,6 @@
 #include <ax/sym/budget.hpp>
 #include <ax/sym/calc.hpp>
+#include <ax/sym/count_ops.hpp>
 #include <ax/sym/expand.hpp>
 #include <ax/sym/integrate.hpp>
 #include <ax/sym/oracle.hpp>
@@ -239,6 +240,34 @@ std::optional<std::vector<rational>> gauss_rational(
   std::vector<rational> sol(n);
   for (std::size_t i = 0; i < n; ++i) sol[i] = a[i][n] / a[i][i];
   return sol;
+}
+
+/** Exact determinant of an n x n matrix over Q via Gaussian elimination. */
+rational det_rational(std::vector<std::vector<rational>> m) {
+  const std::size_t n = m.size();
+  if (n == 0) return rational(bigint(1));
+  rational sign(bigint(1));
+  rational det(bigint(1));
+  for (std::size_t col = 0; col < n; ++col) {
+    std::size_t piv = col;
+    while (piv < n && m[piv][col].is_zero()) ++piv;
+    if (piv == n) return rational{};
+    if (piv != col) {
+      std::swap(m[col], m[piv]);
+      sign = -sign;
+    }
+    const rational diag = m[col][col];
+    det = det * diag;
+    for (std::size_t r = col + 1; r < n; ++r) {
+      if (m[r][col].is_zero()) continue;
+      const rational factor = m[r][col] / diag;
+      m[r][col] = rational{};
+      for (std::size_t k = col + 1; k < n; ++k) {
+        m[r][k] = m[r][k] - factor * m[col][k];
+      }
+    }
+  }
+  return sign * det;
 }
 
 /** Exact bigint square root when n >= 0 is a perfect square, else nullopt.
@@ -581,6 +610,110 @@ std::optional<expr> integrate_rational_fn(const expr& e, const expr& x) {
                                               q.coeff(1), q.coeff(0), x);
   }
 
+  // Step 3a: Exact Rothstein-Trager resultant rational integration over Q.
+  // For monic squarefree q(x) of degree d >= 2, R(t) = Res_x(q(x), a_rem(x) - t*q'(x))
+  // has degree d in t. Any rational root c of R(t) yields the exact factor
+  // G_c(x) = gcd(q(x), a_rem(x) - c*q'(x)) with logarithmic term c * log(G_c(x)).
+  // Peeling all rational-residue factors handles arbitrary-degree irreducible
+  // logarithmic integrals over Q AND reduces mixed denominators (e.g., cubic * quadratic)
+  // down to degree 2 or 4 for Step 3b!
+  if (q.degree() >= 3 && q.degree() <= 12) {
+    const int d = q.degree();
+    const poly dq = q.derivative();
+    const std::size_t n_syl = static_cast<std::size_t>(2 * d - 1);
+    std::vector<rational> y_vals(static_cast<std::size_t>(d + 1));
+    for (int k = 0; k <= d; ++k) {
+      const rational tk{bigint(k)};
+      const poly b_t = a_rem - poly({tk}) * dq;
+      std::vector<std::vector<rational>> syl(
+          n_syl, std::vector<rational>(n_syl, rational{}));
+      for (int r = 0; r < d - 1; ++r) {
+        for (int j = 0; j <= d; ++j) {
+          syl[static_cast<std::size_t>(r)][static_cast<std::size_t>(r + j)] =
+              q.coeff(static_cast<std::size_t>(d - j));
+        }
+      }
+      for (int r = 0; r < d; ++r) {
+        for (int j = 0; j <= d - 1; ++j) {
+          syl[static_cast<std::size_t>(d - 1 + r)]
+             [static_cast<std::size_t>(r + j)] =
+                 b_t.coeff(static_cast<std::size_t>(d - 1 - j));
+        }
+      }
+      y_vals[static_cast<std::size_t>(k)] = det_rational(std::move(syl));
+    }
+
+    // Interpolate R(t) = sum_{j=0}^d r_j t^j at t = 0..d over Q:
+    std::vector<std::vector<rational>> vand(
+        static_cast<std::size_t>(d + 1),
+        std::vector<rational>(static_cast<std::size_t>(d + 2)));
+    for (int k = 0; k <= d; ++k) {
+      const rational tk{bigint(k)};
+      rational tp{bigint(1)};
+      for (int j = 0; j <= d; ++j) {
+        vand[static_cast<std::size_t>(k)][static_cast<std::size_t>(j)] = tp;
+        tp = tp * tk;
+      }
+      vand[static_cast<std::size_t>(k)][static_cast<std::size_t>(d + 1)] =
+          y_vals[static_cast<std::size_t>(k)];
+    }
+    if (auto r_coeffs = gauss_rational(std::move(vand))) {
+      const poly r_poly(std::move(*r_coeffs));
+      std::vector<rational> c_roots;
+      bool roots_ok = true;
+      try {
+        c_roots = r_poly.rational_roots();
+      } catch (const std::overflow_error&) {
+        roots_ok = false;
+      }
+      if (roots_ok && !c_roots.empty()) {
+        std::sort(c_roots.begin(), c_roots.end());
+        poly a_work = a_rem;
+        poly q_work = q;
+        expr rt_logs = expr::num(0);
+        bool peeled_ok = true;
+        bool peeled_any = false;
+        for (const rational& c : c_roots) {
+          if (c.is_zero()) continue;
+          poly g_c = gcd(q_work, a_work - poly({c}) * q_work.derivative());
+          if (g_c.degree() < 1) continue;
+          const rational lg = g_c.coeff(static_cast<std::size_t>(g_c.degree()));
+          if (!(lg == rational(bigint(1)))) {
+            g_c = g_c * poly({rational(bigint(1)) / lg});
+          }
+          auto [q_quo, q_chk] = q_work.divmod(g_c);
+          if (!(q_chk == poly{})) {
+            peeled_ok = false;
+            break;
+          }
+          auto [a_next, a_chk] =
+              (a_work - poly({c}) * g_c.derivative() * q_quo).divmod(g_c);
+          if (!(a_chk == poly{})) {
+            peeled_ok = false;
+            break;
+          }
+          rt_logs = rt_logs + expr::num(c) * expr::fn("log", g_c.to_expr(x));
+          a_work = std::move(a_next);
+          q_work = std::move(q_quo);
+          peeled_any = true;
+          if (a_work == poly{} || q_work.degree() == 0) break;
+        }
+        if (peeled_ok && peeled_any) {
+          result = result + rt_logs;
+          a_rem = std::move(a_work);
+          q = std::move(q_work);
+          if (a_rem == poly{} || q.degree() == 0) return result;
+          if (q.degree() == 2) {
+            return result +
+                   integrate_monic_quadratic(a_rem.coeff(1), a_rem.coeff(0),
+                                             q.coeff(1), q.coeff(0), x);
+          }
+        }
+      }
+    }
+  }
+
+  // Step 3b: Remaining degree-4 squarefree quartic over Q / R.
   if (q.degree() == 4) {
     if (const auto fq = factor_monic_quartic_over_q(q)) {
       const auto& [q1, q2] = *fq;
@@ -607,7 +740,7 @@ std::optional<expr> integrate_rational_fn(const expr& e, const expr& x) {
     }
 
     // Irreducible depressed biquadratic y^4 + c_y2*y^2 + c_y0 over R when
-    // c_y0 = s0^2 > 0 and 2*s0 - c_y2 > 0 (e.g., 1/(x^4 + 1)):
+    // c_y0 = s0^2 > 0 and rho2 = 2*s0 - c_y2 > 0:
     // (y^2 + s0)^2 - (2*s0 - c_y2)*y^2 = (y^2 - rho*y + s0)*(y^2 + rho*y + s0)
     const rational p3 = q.coeff(3);
     const rational s = p3 * rational(bigint(1), bigint(4));
@@ -624,8 +757,8 @@ std::optional<expr> integrate_rational_fn(const expr& e, const expr& x) {
     if (c_y1.is_zero()) {
       if (const auto s0 = rational_sqrt_exact(c_y0); s0 && rational{} < *s0) {
         const rational rho2 = rational(bigint(2)) * (*s0) - c_y2;
-        if (rational{} < rho2 && rational{} < (rational(bigint(4)) * (*s0) - rho2)) {
-          // Shift numerator a_rem(y - s) = e3*y^3 + e2*y^2 + e1*y + e0
+        const rational tau2 = rational(bigint(4)) * (*s0) - rho2;
+        if (rational{} < rho2 && !tau2.is_zero()) {
           const expr y = x + expr::num(s);
           const poly y_sub({-s, rational(bigint(1))});
           poly num_y;
@@ -641,14 +774,10 @@ std::optional<expr> integrate_rational_fn(const expr& e, const expr& x) {
           const rational e2 = num_y.coeff(2);
           const rational e3 = num_y.coeff(3);
           const expr rho = sqrt_expr_of(rho2);
-          const expr tau = sqrt_expr_of(rational(bigint(4)) * (*s0) - rho2);
           const expr q_minus =
               y.pow(expr::num(2)) - rho * y + expr::num(*s0);
           const expr q_plus =
               y.pow(expr::num(2)) + rho * y + expr::num(*s0);
-          // Even/odd decomposition over y^4 + c_y2*y^2 + s0^2:
-          // y^3/(...) and y/(...) via u = y^2; y^2/(...) and 1/(...) via Sophie Germain!
-          // 1) Odd part (e3*y^3 + e1*y)/(u^2 + c_y2*u + s0^2), du = 2*y*dy:
           if (!e3.is_zero() || !e1.is_zero()) {
             const expr u_sym = expr::symbol("ubiq_");
             const expr odd_u = integrate_monic_quadratic(
@@ -656,36 +785,30 @@ std::optional<expr> integrate_rational_fn(const expr& e, const expr& x) {
                 e1 * rational(bigint(1), bigint(2)), c_y2, c_y0, u_sym);
             result = result + odd_u.subs(u_sym, y.pow(expr::num(2)));
           }
-          // 2) Even part:
-          // 1/(q_minus*q_plus) = 1/(2*s0)*( (s0 - y^2)? No:
-          // (q_plus + q_minus)/(2*s0) + ... exact identity:
-          // (rho*y + 2*s0)*q_minus + (-rho*y + 2*s0)*q_plus = 4*s0*(y^2 + s0) - 2*rho^2*y^2
-          // Simpler exact partial fractions over R:
-          // 1/(q_- q_+) = 1/(2*s0*rho) * ( (rho - ? ) ) ->
-          // Note: (y + rho/(...)) exact:
-          //   q_+ - q_- = 2*rho*y  => y^2 / (q_- q_+) = (y/(2*rho)) * (1/q_- - 1/q_+)!
-          // Wait: y/q_- - y/q_+ = y*(q_+ - q_-)/(q_- q_+) = 2*rho*y^2 / (q_- q_+)!
-          // And q_+ + q_- = 2*(y^2 + s0) => 1/(q_- q_+) = 1/(2*s0) * [ (q_+ + q_-)/(q_- q_+) - 2*y^2/(q_- q_+) ]!
           if (!e2.is_zero() || !e0.is_zero()) {
-            // Write e2*y^2 + e0 = alpha_even*(y^2 + s0) + beta_even*(y^2 - s0)
-            // where alpha_even + beta_even = e2 and (alpha_even - beta_even)*s0 = e0:
             const rational alpha_ev =
                 (e2 + e0 / (*s0)) * rational(bigint(1), bigint(2));
             const rational beta_ev =
                 (e2 - e0 / (*s0)) * rational(bigint(1), bigint(2));
-            // Int (y^2 + s0)/(q_- q_+) dy:
-            // Since q_+ + q_- = 2*(y^2 + s0), (y^2 + s0)/(q_- q_+) = 1/2 * (1/q_- + 1/q_+)!
-            // Int 1/q_- + 1/q_+ dy = 2/tau * (atan((2y - rho)/tau) + atan((2y + rho)/tau)).
             if (!alpha_ev.is_zero()) {
-              result = result +
-                       (expr::num(alpha_ev) / tau) *
-                           (expr::fn("atan", (expr::num(2) * y - rho) / tau) +
-                            expr::fn("atan", (expr::num(2) * y + rho) / tau));
+              if (rational{} < tau2) {
+                const expr tau = sqrt_expr_of(tau2);
+                result = result +
+                         (expr::num(alpha_ev) / tau) *
+                             (expr::fn("atan", (expr::num(2) * y - rho) / tau) +
+                              expr::fn("atan", (expr::num(2) * y + rho) / tau));
+              } else {
+                const expr sig = sqrt_expr_of(-tau2);
+                const expr two_y = expr::num(2) * y;
+                result =
+                    result +
+                    (expr::num(alpha_ev * rational(bigint(1), bigint(2))) / sig) *
+                        (expr::fn("log", two_y - rho - sig) -
+                         expr::fn("log", two_y - rho + sig) +
+                         expr::fn("log", two_y + rho - sig) -
+                         expr::fn("log", two_y + rho + sig));
+              }
             }
-            // Int (y^2 - s0)/(q_- q_+) dy:
-            // Note d/dy log(q_- / q_+) = (2y - rho)/q_- - (2y + rho)/q_+
-            // = ((2y - rho)(y^2 + rho*y + s0) - (2y + rho)(y^2 - rho*y + s0)) / (q_- q_+)
-            // = (2*rho*y^2 - 2*rho*s0) / (q_- q_+) = 2*rho*(y^2 - s0) / (q_- q_+)!!
             if (!beta_ev.is_zero()) {
               result = result + (expr::num(beta_ev) / (expr::num(2) * rho)) *
                                     (expr::fn("log", q_minus) -
@@ -748,33 +871,11 @@ std::optional<expr> integrate_parts(const expr& e, const expr& x, int depth) {
 
 // ----------------------------------------------------------------- dispatch
 
-/** Verify d(candidate)/dx == e symbolically first via equivalent_mod_const;
-    only fall back to numeric spot checks when symbolic equivalence is
-    UNDECIDED, and NEVER accept when fewer than 2 sample points are finite. */
+/** Certify d(candidate)/dx == e strictly via exact symbolic equivalence
+    (`equivalent_mod_const == verdict::equivalent`). Never accepts via
+    floating-point sample-point evaluation. */
 bool verify(const expr& e, const expr& anti, const expr& x) {
-  try {
-    work_budget_scope budget(std::chrono::milliseconds(1500));
-    const verdict v = equivalent_mod_const(anti, e, x);
-    if (v == verdict::equivalent) return true;
-    if (v == verdict::not_equivalent) return false;
-  } catch (const std::exception&) {
-    // Fall through to finite multi-point check when budget expires.
-  }
-  const expr d = diff(anti, x);
-  int checked = 0;
-  for (double t : {0.31, 0.67, -0.43, 1.72, 2.94, -1.37, 4.13}) {
-    double want, got;
-    try {
-      want = e.eval({{x.name(), t}});
-      got = d.eval({{x.name(), t}});
-    } catch (const std::logic_error&) {
-      continue;
-    }
-    if (!std::isfinite(want) || !std::isfinite(got)) continue;
-    ++checked;
-    if (std::abs(got - want) > 1e-7 * (1.0 + std::abs(want))) return false;
-  }
-  return checked >= 2;
+  return verify_antiderivative(e, anti, x) == verdict::equivalent;
 }
 
 std::optional<expr> integrate_impl(const expr& e, const expr& x, int depth) {
@@ -782,10 +883,29 @@ std::optional<expr> integrate_impl(const expr& e, const expr& x, int depth) {
   if (auto r = integrate_usub(e, x)) return r;
   if (auto r = integrate_rational_fn(e, x)) return r;
   if (auto r = integrate_parts(e, x, depth)) return r;
+  if (depth > 0 && (e.is_mul() || e.is_pow()) &&
+      count_ops(e) <= 64 && exponents_bounded(e)) {
+    const expr exp_e = expand(e);
+    if (!exp_e.same(e) && exp_e.is_add() && count_ops(exp_e) <= 256) {
+      if (auto r = integrate_core(exp_e, x, depth - 1)) return r;
+    }
+  }
   return std::nullopt;
 }
 
 }  // namespace
+
+verdict verify_antiderivative(const expr& integrand, const expr& candidate,
+                              const expr& x) {
+  if (!x.is_sym())
+    throw std::invalid_argument("verify_antiderivative: x must be a symbol");
+  try {
+    work_budget_scope budget(std::chrono::milliseconds(15000));
+    return equivalent_mod_const(candidate, integrand, x);
+  } catch (const std::exception&) {
+    return verdict::undecided;
+  }
+}
 
 std::optional<expr> integrate_rational(const expr& e, const expr& x) {
   if (!x.is_sym())

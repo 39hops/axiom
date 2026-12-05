@@ -811,6 +811,7 @@ expr canonical_impl(const expr& e0, const expr& x, bool use_trial) {
 
 expr canonical(const expr& e, const expr& x) {
   const expr plain = canonical_impl(e, x, false);
+  if (plain.is_num() || plain.is_sym()) return plain;
   // The trial path is a different-but-equal canonical form, not a better
   // one: measured, enabling it unconditionally bought L4 (+11, factored
   // radical sums survive) and cost L7 (-7, changed forms changed HCE and

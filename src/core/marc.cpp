@@ -1708,9 +1708,89 @@ std::optional<std::pair<std::string, std::string>> predict_lean_json_cells(
   return std::pair{json_encode_utf8(raw_stmt), json_encode_utf8(canon_stmt)};
 }
 
+consteval std::array<std::uint64_t, 256> make_gear_table() noexcept {
+  std::array<std::uint64_t, 256> tbl{};
+  std::uint64_t s = 0x243F6A8885A308D3ULL;
+  for (std::size_t i = 0; i < 256U; ++i) {
+    s += 0x9E3779B97F4A7C15ULL;
+    std::uint64_t z = s;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    tbl[i] = z ^ (z >> 31);
+  }
+  return tbl;
+}
+
+constexpr std::array<std::uint64_t, 256> kGearTable = make_gear_table();
+
+inline bool is_math_subtree_delim(char c) noexcept {
+  return c == ' ' || c == '(' || c == '+' || c == '-' || c == ',' ||
+         c == ';' || c == ':' || c == '[';
+}
+
+/** Slice a mathematical JSON cell into sub-block content-defined subtrees
+    ([28, 192] B) using 64-bit Gear rolling-hash cutpoints snapped locally
+    (<= 16 B) to mathematical token delimiters so shifted derivations share
+    identical sub-block subtree spans. */
+void extract_cdc_subtrees(std::string_view val,
+                          std::vector<std::string_view>& out) {
+  out.clear();
+  if (val.size() < 28U) return;
+  if (val.size() <= 96U) {
+    out.push_back(val);
+    return;
+  }
+  constexpr std::size_t kMinSub = 28U;
+  constexpr std::size_t kMaxSub = 192U;
+  constexpr std::uint64_t kSubGearMask = (~0ULL) << 59U;  // ~32 B expected post-min scan
+  std::size_t start = 0;
+  while (start + kMinSub <= val.size()) {
+    const std::size_t rem = val.size() - start;
+    if (rem <= 64U) {
+      out.push_back(val.substr(start));
+      break;
+    }
+    const std::size_t scan_end = std::min<std::size_t>(val.size(), start + kMaxSub);
+    std::uint64_t h = 0;
+    const std::size_t warm_beg = (start + kMinSub >= 16U) ? (start + kMinSub - 16U) : start;
+    for (std::size_t p = warm_beg; p < start + kMinSub; ++p) {
+      h = (h << 1) + kGearTable[static_cast<std::uint8_t>(val[p])];
+    }
+    std::size_t cut = scan_end;
+    for (std::size_t p = start + kMinSub; p < scan_end; ++p) {
+      h = (h << 1) + kGearTable[static_cast<std::uint8_t>(val[p])];
+      if ((h & kSubGearMask) == 0ULL) {
+        cut = p + 1U;
+        const std::size_t snap_lim = std::min<std::size_t>(scan_end, cut + 16U);
+        for (std::size_t s = cut - 1U; s < snap_lim; ++s) {
+          if (is_math_subtree_delim(val[s])) {
+            cut = (val[s] == '(' || val[s] == '[') ? s : (s + 1U);
+            if (cut < start + kMinSub) cut = p + 1U;
+            break;
+          }
+        }
+        break;
+      }
+    }
+    if (cut == scan_end && scan_end < val.size()) {
+      const std::size_t back_lim = start + kMinSub;
+      for (std::size_t s = scan_end; s > back_lim && scan_end - s <= 24U; --s) {
+        if (is_math_subtree_delim(val[s - 1U])) {
+          cut = s;
+          break;
+        }
+      }
+    }
+    out.push_back(val.substr(start, cut - start));
+    start = cut;
+  }
+}
+
 struct LongSubtreeTable {
-  static constexpr std::size_t kCap = 4096;
-  static constexpr std::size_t kMaskSlots = kCap - 1;
+  static constexpr std::size_t kSets = 4096;
+  static constexpr std::size_t kWays = 2;
+  static constexpr std::size_t kMaskSets = kSets - 1;
+  static constexpr std::size_t kMinMatch = 24;
 
   struct Slot {
     std::uint32_t gen = 0;
@@ -1719,7 +1799,8 @@ struct LongSubtreeTable {
     std::uint32_t pos = 0;
   };
 
-  std::vector<Slot> slots = std::vector<Slot>(kCap);
+  std::vector<Slot> slots = std::vector<Slot>(kSets * kWays);
+  std::vector<std::uint8_t> hand = std::vector<std::uint8_t>(kSets, 0U);
   std::uint32_t cur_gen = 1;
 
   void reset() noexcept {
@@ -1732,15 +1813,35 @@ struct LongSubtreeTable {
   void insert_cell(const std::vector<std::uint8_t>& arena,
                    std::size_t cell_off,
                    std::size_t cell_len) noexcept {
-    if (cell_len < 28) return;
-    // Stride by 2 bytes to bound hash traffic while keeping dense subtree coverage.
-    for (std::size_t off = 0; off + 28 <= cell_len; off += 2) {
+    if (cell_len < kMinMatch) return;
+    std::uint64_t gear_h = 0;
+    for (std::size_t off = 0; off + kMinMatch <= cell_len; ++off) {
+      const std::uint8_t b = arena[cell_off + off];
+      gear_h = (gear_h << 1) + kGearTable[b];
+      // Index all even offsets plus sub-block Gear-hash anchors and AST delimiters
+      if ((off & 1U) != 0U && (gear_h & ((~0ULL) << 61U)) != 0ULL &&
+          !is_math_subtree_delim(static_cast<char>(b))) {
+        continue;
+      }
       const char* p = reinterpret_cast<const char*>(arena.data() + cell_off + off);
       std::uint64_t lo8 = 0;
       std::uint32_t hi4 = 0;
       AnchorTable::unpack12(p, lo8, hi4);
-      const std::size_t idx = AnchorTable::hash12(lo8, hi4) & kMaskSlots;
-      slots[idx] = Slot{cur_gen, lo8, hi4, static_cast<std::uint32_t>(cell_off + off)};
+      const std::size_t sidx = AnchorTable::hash12(lo8, hi4) & kMaskSets;
+      Slot& s0 = slots[sidx * kWays];
+      if (s0.gen == cur_gen && s0.lo8 == lo8 && s0.hi4 == hi4) {
+        s0.pos = static_cast<std::uint32_t>(cell_off + off);
+        continue;
+      }
+      Slot& s1 = slots[sidx * kWays + 1U];
+      if (s1.gen == cur_gen && s1.lo8 == lo8 && s1.hi4 == hi4) {
+        s1.pos = static_cast<std::uint32_t>(cell_off + off);
+        continue;
+      }
+      const std::uint8_t way = hand[sidx] & 1U;
+      hand[sidx] = static_cast<std::uint8_t>(way ^ 1U);
+      slots[sidx * kWays + way] =
+          Slot{cur_gen, lo8, hi4, static_cast<std::uint32_t>(cell_off + off)};
     }
   }
 
@@ -1750,24 +1851,32 @@ struct LongSubtreeTable {
                   std::size_t rem_len,
                   std::uint16_t& out_back_dist,
                   std::uint8_t& out_ln) const noexcept {
-    if (rem_len < 28 || committed_len < 28) return false;
+    if (rem_len < kMinMatch || committed_len < kMinMatch) return false;
     std::uint64_t lo8 = 0;
     std::uint32_t hi4 = 0;
     AnchorTable::unpack12(p, lo8, hi4);
-    const std::size_t idx = AnchorTable::hash12(lo8, hi4) & kMaskSlots;
-    const Slot& s = slots[idx];
-    if (s.gen != cur_gen || s.lo8 != lo8 || s.hi4 != hi4) return false;
-    if (s.pos >= committed_len) return false;
-    const std::size_t dist = committed_len - static_cast<std::size_t>(s.pos);
-    if (dist == 0 || dist > 65535U) return false;
-    const std::size_t max_ln = std::min<std::size_t>({255U, rem_len, dist});
-    if (max_ln < 28) return false;
-    const char* ref = reinterpret_cast<const char*>(arena.data() + s.pos);
-    std::size_t ln = 12;
-    while (ln < max_ln && p[ln] == ref[ln]) ++ln;
-    if (ln < 28) return false;
-    out_back_dist = static_cast<std::uint16_t>(dist);
-    out_ln = static_cast<std::uint8_t>(ln);
+    const std::size_t sidx = AnchorTable::hash12(lo8, hi4) & kMaskSets;
+    std::size_t best_ln = 0;
+    std::size_t best_dist = 0;
+    for (std::size_t w = 0; w < kWays; ++w) {
+      const Slot& s = slots[sidx * kWays + w];
+      if (s.gen != cur_gen || s.lo8 != lo8 || s.hi4 != hi4) continue;
+      if (s.pos >= committed_len) continue;
+      const std::size_t dist = committed_len - static_cast<std::size_t>(s.pos);
+      if (dist == 0 || dist > 65535U) continue;
+      const std::size_t max_ln = std::min<std::size_t>({255U, rem_len, dist});
+      if (max_ln < kMinMatch || max_ln <= best_ln) continue;
+      const char* ref = reinterpret_cast<const char*>(arena.data() + s.pos);
+      std::size_t ln = 12;
+      while (ln < max_ln && p[ln] == ref[ln]) ++ln;
+      if (ln >= kMinMatch && ln > best_ln) {
+        best_ln = ln;
+        best_dist = dist;
+      }
+    }
+    if (best_ln < kMinMatch) return false;
+    out_back_dist = static_cast<std::uint16_t>(best_dist);
+    out_ln = static_cast<std::uint8_t>(best_ln);
     return true;
   }
 };
@@ -1799,9 +1908,10 @@ void escape_literal_bytes(std::string_view sv, std::vector<std::uint8_t>& out) {
 }
 
 struct SharedSubtreeTable {
-  static constexpr std::size_t kSets = 2048;
+  static constexpr std::size_t kSets = 8192;
   static constexpr std::size_t kWays = 4;
   static constexpr std::size_t kMaskSets = kSets - 1;
+  static constexpr std::size_t kMinMatch = 28;
 
   struct Entry {
     bool valid = false;
@@ -1819,8 +1929,8 @@ struct SharedSubtreeTable {
     hand.assign(kSets, 0U);
     has_any = false;
     const std::size_t lim = std::min<std::size_t>(arena.size(), 65535U);
-    if (lim < 38) return;
-    for (std::size_t off = 0; off + 38 <= lim; ++off) {
+    if (lim < kMinMatch) return;
+    for (std::size_t off = 0; off + kMinMatch <= lim; ++off) {
       const char* p = reinterpret_cast<const char*>(arena.data() + off);
       std::uint64_t lo8 = 0;
       std::uint32_t hi4 = 0;
@@ -1849,7 +1959,7 @@ struct SharedSubtreeTable {
                  std::size_t rem_len,
                  std::uint16_t& out_off,
                  std::uint8_t& out_ln) const noexcept {
-    if (!has_any || rem_len < 38 || arena.size() < 38) return false;
+    if (!has_any || rem_len < kMinMatch || arena.size() < kMinMatch) return false;
     std::uint64_t lo8 = 0;
     std::uint32_t hi4 = 0;
     AnchorTable::unpack12(p, lo8, hi4);
@@ -1862,16 +1972,16 @@ struct SharedSubtreeTable {
       if (!e.valid || e.lo8 != lo8 || e.hi4 != hi4 || e.pos >= lim) continue;
       const std::size_t max_ln =
           std::min<std::size_t>({255U, rem_len, lim - static_cast<std::size_t>(e.pos)});
-      if (max_ln < 38 || max_ln <= best_ln) continue;
+      if (max_ln < kMinMatch || max_ln <= best_ln) continue;
       const char* ref = reinterpret_cast<const char*>(arena.data() + e.pos);
       std::size_t ln = 12;
       while (ln < max_ln && p[ln] == ref[ln]) ++ln;
-      if (ln >= 38 && ln > best_ln) {
+      if (ln >= kMinMatch && ln > best_ln) {
         best_ln = ln;
         best_pos = e.pos;
       }
     }
-    if (best_ln < 38) return false;
+    if (best_ln < kMinMatch) return false;
     out_off = best_pos;
     out_ln = static_cast<std::uint8_t>(best_ln);
     return true;
@@ -2059,14 +2169,14 @@ void encode_cell_mode5(std::string_view val,
     std::uint16_t back_dist = 0;
     std::uint8_t long_ln = 0;
     const bool has_local_long =
-        (i + 28 <= n &&
+        (i + LongSubtreeTable::kMinMatch <= n &&
          long_subtrees.find_match(col_arena, committed_len, val.data() + i, n - i,
                                   back_dist, long_ln));
 
     std::uint16_t shared_off = 0;
     std::uint8_t shared_ln = 0;
     const bool has_shared_long =
-        (shared != nullptr && i + 38 <= n &&
+        (shared != nullptr && i + SharedSubtreeTable::kMinMatch <= n &&
          shared->subtree_idx.find_best(shared->subtree_arena, val.data() + i, n - i,
                                        shared_off, shared_ln));
 
@@ -3502,20 +3612,6 @@ std::size_t max_dedup_slots_for_block(std::uint32_t block_bytes) noexcept {
   return std::max<std::size_t>(1U, std::min<std::size_t>(slots, 64U));
 }
 
-consteval std::array<std::uint64_t, 256> make_gear_table() noexcept {
-  std::array<std::uint64_t, 256> tbl{};
-  std::uint64_t s = 0x243F6A8885A308D3ULL;
-  for (std::size_t i = 0; i < 256U; ++i) {
-    s += 0x9E3779B97F4A7C15ULL;
-    std::uint64_t z = s;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    tbl[i] = z ^ (z >> 31);
-  }
-  return tbl;
-}
-
-constexpr std::array<std::uint64_t, 256> kGearTable = make_gear_table();
 constexpr std::size_t kCdcNewlineSnapBytes = 2048U;
 
 /** Normalized two-mask Gear rolling-hash Content-Defined Chunking (FastCDC)
@@ -3643,7 +3739,9 @@ std::optional<SharedDict> mine_shared_dict(std::span<const std::uint8_t> sample,
 
     std::unordered_map<std::string, CellStat> cell_stats;
     std::unordered_map<std::string, TplStat> tpl_stats;
+    std::unordered_map<std::string, CellStat> cdc_sub_stats;
     std::vector<std::string> expr_candidates;
+    std::vector<std::string_view> cdc_spans;
 
     std::vector<std::string_view> cur_seps;
     int col_lhs = -1;
@@ -3719,7 +3817,24 @@ std::optional<SharedDict> mine_shared_dict(std::span<const std::uint8_t> sample,
                 ++cs.regions;
               }
             }
-            if (val.size() >= 38U && val.size() <= 1024U && expr_candidates.size() < 4096U) {
+            if (val.size() >= 28U && val.size() <= 16384U &&
+                cdc_sub_stats.size() < 24576U) {
+              extract_cdc_subtrees(val, cdc_spans);
+              for (const std::string_view sp : cdc_spans) {
+                if (sp.size() < 28U || sp.size() > 255U) continue;
+                auto it = cdc_sub_stats.find(std::string(sp));
+                if (it != cdc_sub_stats.end()) {
+                  ++it->second.freq;
+                  if (it->second.last_region != region) {
+                    it->second.last_region = region;
+                    ++it->second.regions;
+                  }
+                } else if (cdc_sub_stats.size() < 24576U) {
+                  cdc_sub_stats.emplace(std::string(sp), CellStat{1U, region, 1U});
+                }
+              }
+            }
+            if (val.size() >= 28U && val.size() <= 1024U && expr_candidates.size() < 4096U) {
               expr_candidates.emplace_back(val);
             }
           }
@@ -3802,15 +3917,42 @@ std::optional<SharedDict> mine_shared_dict(std::span<const std::uint8_t> sample,
     const std::size_t cap =
         is_block0 ? std::min<std::size_t>(shared_subtree_cap, 49152U)
                   : std::min<std::size_t>(shared_subtree_cap, is_global ? 12288U : 6144U);
-    if (cap >= 38U) {
+    if (cap >= SharedSubtreeTable::kMinMatch) {
       d.subtree_arena.reserve(cap);
       d.subtree_idx.table.assign(
           SharedSubtreeTable::kSets * SharedSubtreeTable::kWays,
           SharedSubtreeTable::Entry{});
+
+      struct ScoredSubtree {
+        std::int64_t gain;
+        std::string span;
+      };
+      std::vector<ScoredSubtree> scored_subs;
+      const std::uint32_t min_sub_freq = is_global ? 4U : (is_block0 ? 2U : 3U);
+      const std::uint32_t min_sub_regs = (is_global && sample.size() >= 131072U) ? 2U : 1U;
+      for (auto& [sp, st] : cdc_sub_stats) {
+        if (st.freq < min_sub_freq || st.regions < min_sub_regs) continue;
+        if (cell_seen.find(sp) != cell_seen.end()) continue;
+        const auto ln = static_cast<std::int64_t>(sp.size());
+        const std::int64_t dict_cost = is_block0 ? 0LL : ln;
+        const std::int64_t gain =
+            static_cast<std::int64_t>(st.freq - 1U) * (ln - 5LL) - dict_cost;
+        if (gain >= (is_block0 ? 14 : 36)) {
+          scored_subs.push_back(ScoredSubtree{gain, sp});
+        }
+      }
+      std::sort(scored_subs.begin(), scored_subs.end(),
+                [](const ScoredSubtree& a, const ScoredSubtree& b) {
+                  if (a.gain != b.gain) return a.gain > b.gain;
+                  return a.span < b.span;
+                });
+      std::vector<std::string> ranked_cands;
+      ranked_cands.reserve(scored_subs.size());
+      for (auto& ss : scored_subs) ranked_cands.push_back(std::move(ss.span));
+
       auto append_dedup_candidates = [&](const std::vector<std::string>& cands) {
         for (const std::string& cv : cands) {
-          if (d.subtree_arena.size() + 38U > cap) break;
-          // Check if the prefix of cv is already well-covered in subtree_arena
+          if (d.subtree_arena.size() + SharedSubtreeTable::kMinMatch > cap) break;
           std::uint16_t dummy_off = 0;
           std::uint8_t hit_ln = 0;
           if (d.subtree_idx.find_best(d.subtree_arena, cv.data(), cv.size(),
@@ -3819,16 +3961,18 @@ std::optional<SharedDict> mine_shared_dict(std::span<const std::uint8_t> sample,
             continue;
           }
           const std::size_t take = std::min<std::size_t>(cv.size(), cap - d.subtree_arena.size());
-          if (take < 24U) break;
+          if (take < SharedSubtreeTable::kMinMatch) break;
           const std::size_t prev_sz = d.subtree_arena.size();
           d.subtree_arena.insert(
               d.subtree_arena.end(),
               reinterpret_cast<const std::uint8_t*>(cv.data()),
               reinterpret_cast<const std::uint8_t*>(cv.data()) + take);
-          // Incrementally index newly appended span
           const std::size_t lim = std::min<std::size_t>(d.subtree_arena.size(), 65535U);
-          const std::size_t start_pos = (prev_sz >= 23U) ? (prev_sz - 23U) : 0U;
-          for (std::size_t pos = start_pos; pos + 23U < lim; ++pos) {
+          const std::size_t start_pos =
+              (prev_sz >= SharedSubtreeTable::kMinMatch - 1U)
+                  ? (prev_sz - (SharedSubtreeTable::kMinMatch - 1U))
+                  : 0U;
+          for (std::size_t pos = start_pos; pos + SharedSubtreeTable::kMinMatch <= lim; ++pos) {
             std::uint64_t lo8 = 0;
             std::uint32_t hi4 = 0;
             AnchorTable::unpack12(
@@ -3854,7 +3998,11 @@ std::optional<SharedDict> mine_shared_dict(std::span<const std::uint8_t> sample,
           }
         }
       };
-      append_dedup_candidates(expr_candidates);
+      append_dedup_candidates(ranked_cands);
+      // Only fill unscored fallback prefixes in Block0Seed (where header byte cost is 0).
+      if (is_block0) {
+        append_dedup_candidates(expr_candidates);
+      }
     }
 
     for (std::size_t idx = 0; idx < d.cells.size() && idx < 65535U; ++idx) {

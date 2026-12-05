@@ -21,6 +21,7 @@
 #include <ax/search/search.hpp>
 #include <ax/sym/calc.hpp>
 #include <ax/sym/expr.hpp>
+#include <ax/sym/integrate.hpp>
 #include <ax/sym/jsonl.hpp>
 #include <ax/sym/oracle.hpp>
 #include <ax/sym/parse.hpp>
@@ -149,6 +150,38 @@ PYBIND11_MODULE(axiom_sym, m) {
       py::call_guard<py::gil_scoped_release>(),
       "Antiderivative check by differentiation: is d candidate/d var "
       "equivalent to integrand?");
+
+  m.def(
+      "verify_antiderivative",
+      [](const sym::expr& integrand, const sym::expr& candidate,
+         const std::string& var) {
+        return verdict_name(
+            sym::verify_antiderivative(integrand, candidate, var_of(var)));
+      },
+      py::arg("integrand"), py::arg("candidate"), py::arg("var") = "x",
+      py::call_guard<py::gil_scoped_release>(),
+      "Three-valued symbolic antiderivative certification "
+      "('EQUIVALENT' | 'NOT_EQUIVALENT' | 'UNDECIDED') with work budget; "
+      "never certifies EQUIVALENT from floating-point sample evaluation.");
+
+  m.def(
+      "integrate",
+      [](const sym::expr& integrand, const std::string& var) {
+        return sym::integrate(integrand, var_of(var));
+      },
+      py::arg("integrand"), py::arg("var") = "x",
+      py::call_guard<py::gil_scoped_release>(),
+      "Certified symbolic antiderivative (None when undecided or non-elementary).");
+
+  m.def(
+      "integrate_rational",
+      [](const sym::expr& integrand, const std::string& var) {
+        return sym::integrate_rational(integrand, var_of(var));
+      },
+      py::arg("integrand"), py::arg("var") = "x",
+      py::call_guard<py::gil_scoped_release>(),
+      "Certified univariate rational integration over Q(x) (Hermite + "
+      "Rothstein-Trager + quadratic/quartic splitting).");
 
   m.def(
       "verify_edge",
