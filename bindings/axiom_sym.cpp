@@ -184,6 +184,16 @@ PYBIND11_MODULE(axiom_sym, m) {
       "Rothstein-Trager + quadratic/quartic splitting).");
 
   m.def(
+      "integrate_rational_complete",
+      [](const sym::expr& integrand, const std::string& var) {
+        return sym::integrate_rational_complete(integrand, var_of(var));
+      },
+      py::arg("integrand"), py::arg("var") = "x",
+      py::call_guard<py::gil_scoped_release>(),
+      "Complete certified univariate rational integration over Q(x) including "
+      "exact Lazard-Rioboo-Trager algebraic RootSum terms.");
+
+  m.def(
       "verify_edge",
       [](const sym::expr& parent, const sym::expr& child) {
         return ax::search::verify_edge(

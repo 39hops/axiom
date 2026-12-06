@@ -61,6 +61,7 @@ enum class DictMode : std::uint8_t {
   kPrefixHeaderDict = 2,  // Single-pass streaming: shared atoms+cells+subtrees in header
   kBlock0Seed = 3,        // Zero header dict bytes: derived deterministically from Block 0
   kGlobalHeaderDict = 4,  // Strided multi-region shared dictionary in header
+  kAuto = 5,              // Adaptive: kNone if 1 block, kBlock0Seed if homogeneous JSONL, else kPrefixHeaderDict
 };
 
 // ------------------------------ MSB-first bit stream & 32-bit arithmetic coder

@@ -4,6 +4,7 @@
 #include <ax/sym/expand.hpp>
 #include <ax/sym/integrate.hpp>
 #include <ax/sym/parse.hpp>
+#include <ax/sym/print_sstr.hpp>
 
 #include <gtest/gtest.h>
 
@@ -335,4 +336,39 @@ TEST(integrate_symbolic_verify_and_rothstein_trager,
   EXPECT_EQ(verify_antiderivative(f_prod_sum, *a_prod_sum, x),
             verdict::equivalent);
   check_roundtrip(f_prod_sum, -1.5, 1.5);
+}
+
+TEST(IntegrateTest, LazardRiobooTragerAlgebraicRootSumAndNewtonTraceVerify) {
+  const expr x = expr::symbol("x");
+
+  // 1) Irreducible cubic with non-rational algebraic residues: 1/(x^3 + x + 1)
+  const expr f_cub = expr::num(1) / (x.pow(expr::num(3)) + x + expr::num(1));
+  EXPECT_FALSE(integrate_rational(f_cub, x).has_value());  // elementary stays nullopt
+  const auto a_cub = integrate_rational_complete(f_cub, x);
+  ASSERT_TRUE(a_cub.has_value());
+  EXPECT_EQ(verify_antiderivative(f_cub, *a_cub, x), verdict::equivalent);
+  // Verify sstr print + parse round-trip preserves RootSum carrier & derivative!
+  const expr parsed_cub = parse(to_sstr(*a_cub));
+  EXPECT_EQ(verify_antiderivative(f_cub, parsed_cub, x), verdict::equivalent);
+
+  // 2) Irreducible quartic & quintic with algebraic residues:
+  const expr f_qrt = (x.pow(expr::num(2)) + expr::num(1)) /
+                     (x.pow(expr::num(4)) + x + expr::num(1));
+  const auto a_qrt = integrate_rational_complete(f_qrt, x);
+  ASSERT_TRUE(a_qrt.has_value());
+  EXPECT_EQ(verify_antiderivative(f_qrt, *a_qrt, x), verdict::equivalent);
+
+  const expr f_qnt = expr::num(1) / (x.pow(expr::num(5)) + x + expr::num(1));
+  const auto a_qnt = integrate_rational_complete(f_qnt, x);
+  ASSERT_TRUE(a_qnt.has_value());
+  EXPECT_EQ(verify_antiderivative(f_qnt, *a_qnt, x), verdict::equivalent);
+
+  // 3) MixedHermite + rational root + algebraic RootSum + D5 split:
+  const expr q_mix = expand((x - expr::num(2)) *
+                            (x.pow(expr::num(3)) + x + expr::num(1)) *
+                            (x.pow(expr::num(2)) + expr::num(1)));
+  const expr f_mix = (x.pow(expr::num(3)) - expr::num(2) * x + expr::num(5)) / q_mix;
+  const auto a_mix = integrate_rational_complete(f_mix, x);
+  ASSERT_TRUE(a_mix.has_value());
+  EXPECT_EQ(verify_antiderivative(f_mix, *a_mix, x), verdict::equivalent);
 }

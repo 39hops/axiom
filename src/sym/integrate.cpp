@@ -482,9 +482,211 @@ std::optional<std::pair<poly, poly>> factor_monic_quartic_over_q(
   return std::nullopt;
 }
 
-std::optional<expr> integrate_rational_fn(const expr& e, const expr& x) {
+std::optional<expr> d5_gcd_rootsum(const poly& q, const poly& a_rem,
+                                   const poly& s_mod, const expr& x,
+                                   const expr& t_sym) {
+  const int ds = s_mod.degree();
+  if (ds <= 0) return expr::num(0);
+  if (ds == 1) {
+    const rational c = -s_mod.coeff(0) / s_mod.coeff(1);
+    if (c.is_zero()) return expr::num(0);
+    poly g_c = gcd(q, a_rem - poly({c}) * q.derivative());
+    if (g_c.degree() < 1) return expr::num(0);
+    return expr::num(c) * expr::fn("log", g_c.to_expr(x));
+  }
+
+  // Polynomials in (Q[t]/(s_mod))[x]: c_x[k] is a poly in t of degree < ds.
+  auto trim_x = [](std::vector<poly>& px) {
+    while (!px.empty() && px.back() == poly{}) px.pop_back();
+  };
+  auto mod_s = [&](const poly& pt) -> poly {
+    return (pt.degree() >= ds) ? pt.divmod(s_mod).second : pt;
+  };
+
+  std::vector<poly> ax(static_cast<std::size_t>(q.degree() + 1));
+  for (int i = 0; i <= q.degree(); ++i) {
+    ax[static_cast<std::size_t>(i)] =
+        poly({q.coeff(static_cast<std::size_t>(i))});
+  }
+  trim_x(ax);
+
+  const poly dq = q.derivative();
+  const int db_max = std::max(a_rem.degree(), dq.degree());
+  std::vector<poly> bx(static_cast<std::size_t>(db_max + 1));
+  for (int i = 0; i <= db_max; ++i) {
+    const rational ai =
+        (i <= a_rem.degree()) ? a_rem.coeff(static_cast<std::size_t>(i))
+                              : rational{};
+    const rational dqi =
+        (i <= dq.degree()) ? dq.coeff(static_cast<std::size_t>(i)) : rational{};
+    bx[static_cast<std::size_t>(i)] = mod_s(poly({ai, -dqi}));
+  }
+  trim_x(bx);
+
+  while (!bx.empty()) {
+    const poly lead_b = bx.back();
+    // Extended Euclidean GCD of (lead_b, s_mod) in Q[t]:
+    poly r0 = s_mod;
+    poly r1 = lead_b;
+    poly t0{};
+    poly t1({rational(bigint(1))});
+    while (!(r1 == poly{})) {
+      auto [q_div, rem] = r0.divmod(r1);
+      r0 = std::move(r1);
+      r1 = std::move(rem);
+      poly next_t = t0 - q_div * t1;
+      t0 = std::move(t1);
+      t1 = std::move(next_t);
+    }
+    if (r0.degree() > 0 && r0.degree() < ds) {
+      // D5 dynamic split: r0 is a nontrivial factor of s_mod!
+      const rational lr = r0.coeff(static_cast<std::size_t>(r0.degree()));
+      const poly f1 = r0 * poly({rational(bigint(1)) / lr});
+      const poly f2 = s_mod.divmod(f1).first;
+      auto p1 = d5_gcd_rootsum(q, a_rem, f1, x, t_sym);
+      auto p2 = d5_gcd_rootsum(q, a_rem, f2, x, t_sym);
+      if (!p1 || !p2) return std::nullopt;
+      return *p1 + *p2;
+    }
+    if (r0.degree() != 0) return std::nullopt;
+
+    const poly inv_lead =
+        mod_s(t0 * poly({rational(bigint(1)) / r0.coeff(0)}));
+    for (poly& coeff_t : bx) coeff_t = mod_s(coeff_t * inv_lead);
+    // Guarantee exact monic top coefficient 1 in Q[t]/(s_mod)
+    bx.back() = poly({rational(bigint(1))});
+
+    const int deg_b = static_cast<int>(bx.size()) - 1;
+    while (static_cast<int>(ax.size()) - 1 >= deg_b) {
+      const int shift = (static_cast<int>(ax.size()) - 1) - deg_b;
+      const poly factor = ax.back();
+      for (int j = 0; j <= deg_b; ++j) {
+        const auto idx = static_cast<std::size_t>(shift + j);
+        ax[idx] = mod_s(ax[idx] - factor * bx[static_cast<std::size_t>(j)]);
+      }
+      trim_x(ax);
+    }
+    std::swap(ax, bx);
+  }
+
+  if (ax.size() < 2U) return std::nullopt;  // deg_x(G) must be >= 1
+  expr g_expr = expr::num(0);
+  for (std::size_t i = 0; i < ax.size(); ++i) {
+    if (ax[i] == poly{}) continue;
+    const expr c_expr = ax[i].to_expr(t_sym);
+    if (i == 0U) {
+      g_expr = g_expr + c_expr;
+    } else if (i == 1U) {
+      g_expr = g_expr + c_expr * x;
+    } else {
+      g_expr = g_expr + c_expr * x.pow(expr::num(static_cast<long long>(i)));
+    }
+  }
+  const expr body = t_sym * expr::fn("log", g_expr);
+  return expr::fn("RootSum", std::vector<expr>{s_mod.to_expr(t_sym), t_sym, body});
+}
+
+std::optional<expr> integrate_lazard_rioboo_rootsum(const poly& q,
+                                                    const poly& a_rem,
+                                                    const expr& x) {
+  const int d = q.degree();
+  if (d < 2 || d > 12) return std::nullopt;
+  const poly dq = q.derivative();
+  const std::size_t n_syl = static_cast<std::size_t>(2 * d - 1);
+  std::vector<rational> y_vals(static_cast<std::size_t>(d + 1));
+  for (int k = 0; k <= d; ++k) {
+    const rational tk{bigint(k)};
+    const poly b_t = a_rem - poly({tk}) * dq;
+    std::vector<std::vector<rational>> syl(
+        n_syl, std::vector<rational>(n_syl, rational{}));
+    for (int r = 0; r < d - 1; ++r) {
+      for (int j = 0; j <= d; ++j) {
+        syl[static_cast<std::size_t>(r)][static_cast<std::size_t>(r + j)] =
+            q.coeff(static_cast<std::size_t>(d - j));
+      }
+    }
+    for (int r = 0; r < d; ++r) {
+      for (int j = 0; j <= d - 1; ++j) {
+        syl[static_cast<std::size_t>(d - 1 + r)]
+           [static_cast<std::size_t>(r + j)] =
+               b_t.coeff(static_cast<std::size_t>(d - 1 - j));
+      }
+    }
+    y_vals[static_cast<std::size_t>(k)] = det_rational(std::move(syl));
+  }
+
+  std::vector<std::vector<rational>> vand(
+      static_cast<std::size_t>(d + 1),
+      std::vector<rational>(static_cast<std::size_t>(d + 2)));
+  for (int k = 0; k <= d; ++k) {
+    const rational tk{bigint(k)};
+    rational tp{bigint(1)};
+    for (int j = 0; j <= d; ++j) {
+      vand[static_cast<std::size_t>(k)][static_cast<std::size_t>(j)] = tp;
+      tp = tp * tk;
+    }
+    vand[static_cast<std::size_t>(k)][static_cast<std::size_t>(d + 1)] =
+        y_vals[static_cast<std::size_t>(k)];
+  }
+  auto r_coeffs = gauss_rational(std::move(vand));
+  if (!r_coeffs) return std::nullopt;
+  poly r_poly(std::move(*r_coeffs));
+  if (r_poly.degree() < 1) return std::nullopt;
+
+  // Strip t = 0 roots (zero residues contribute 0) and monic-normalize:
+  const poly t_lin({rational{}, rational(bigint(1))});
+  while (r_poly.degree() >= 1 && r_poly.coeff(0).is_zero()) {
+    r_poly = r_poly.divmod(t_lin).first;
+  }
+  if (r_poly == poly{} || r_poly.degree() == 0) return expr::num(0);
+  const rational lr = r_poly.coeff(static_cast<std::size_t>(r_poly.degree()));
+  r_poly = r_poly * poly({rational(bigint(1)) / lr});
+
+  // Musser squarefree decomposition R(t) = prod_{m>=1} S_m(t)^m:
+  poly c_sq = gcd(r_poly, r_poly.derivative());
+  poly w_sq = (c_sq.degree() >= 1) ? r_poly.divmod(c_sq).first : r_poly;
+  const expr t_sym = (x.name() == "_t") ? expr::symbol("_tau") : expr::symbol("_t");
+  expr total = expr::num(0);
+  while (w_sq.degree() >= 1) {
+    poly y_sq = gcd(w_sq, c_sq);
+    poly s_m = (y_sq.degree() >= 1) ? w_sq.divmod(y_sq).first : w_sq;
+    if (s_m.degree() >= 1) {
+      const rational ls = s_m.coeff(static_cast<std::size_t>(s_m.degree()));
+      s_m = s_m * poly({rational(bigint(1)) / ls});
+      auto term = d5_gcd_rootsum(q, a_rem, s_m, x, t_sym);
+      if (!term) return std::nullopt;
+      total = total + *term;
+    }
+    w_sq = std::move(y_sq);
+    if (w_sq.degree() >= 1 && c_sq.degree() >= 1) {
+      c_sq = c_sq.divmod(w_sq).first;
+    } else {
+      break;
+    }
+  }
+  return total;
+}
+
+std::optional<expr> integrate_rational_fn(const expr& e, const expr& x,
+                                          bool allow_rootsum = false) {
   poly p, q;
   if (!as_rational_function(e, x, p, q)) return std::nullopt;
+  if (p == poly{}) return expr::num(0);
+  if (q.degree() >= 1) {
+    const poly g_pq = gcd(p, q);
+    if (g_pq.degree() >= 1) {
+      p = p.divmod(g_pq).first;
+      q = q.divmod(g_pq).first;
+    }
+    if (q.degree() >= 0) {
+      const rational lq = q.coeff(static_cast<std::size_t>(q.degree()));
+      if (!(lq == rational(bigint(1)))) {
+        const poly inv_lq({rational(bigint(1)) / lq});
+        p = p * inv_lq;
+        q = q * inv_lq;
+      }
+    }
+  }
 
   expr result = expr::num(0);
   if (q.degree() == 0) {
@@ -821,6 +1023,12 @@ std::optional<expr> integrate_rational_fn(const expr& e, const expr& x) {
     }
   }
 
+  if (allow_rootsum) {
+    if (auto rs = integrate_lazard_rioboo_rootsum(q, a_rem, x)) {
+      return result + *rs;
+    }
+  }
+
   return std::nullopt;
 }
 
@@ -910,7 +1118,16 @@ verdict verify_antiderivative(const expr& integrand, const expr& candidate,
 std::optional<expr> integrate_rational(const expr& e, const expr& x) {
   if (!x.is_sym())
     throw std::invalid_argument("integrate_rational: x must be a symbol");
-  auto r = integrate_rational_fn(e, x);
+  auto r = integrate_rational_fn(e, x, false);
+  if (r && !verify(e, *r, x)) return std::nullopt;
+  return r;
+}
+
+std::optional<expr> integrate_rational_complete(const expr& e, const expr& x) {
+  if (!x.is_sym())
+    throw std::invalid_argument(
+        "integrate_rational_complete: x must be a symbol");
+  auto r = integrate_rational_fn(e, x, true);
   if (r && !verify(e, *r, x)) return std::nullopt;
   return r;
 }

@@ -29,4 +29,11 @@ std::optional<expr> integrate(const expr& e, const expr& x);
     by exact symbolic differentiation (`verify_antiderivative`). */
 std::optional<expr> integrate_rational(const expr& e, const expr& x);
 
+/** Complete univariate rational integration over Q(x) via Lazard-Rioboo-Trager
+    / D5 dynamic algebraic evaluation: extends `integrate_rational` by emitting
+    exact symbolic `RootSum(S(t), t, t*log(G(x, t)))` terms whenever residues
+    live in a non-rational algebraic extension Q[t]/(S(t)). Certified strictly
+    by exact symbolic Newton-power-sum trace differentiation (`verify_antiderivative`). */
+std::optional<expr> integrate_rational_complete(const expr& e, const expr& x);
+
 }  // namespace ax::sym
