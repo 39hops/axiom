@@ -1095,6 +1095,43 @@ PYBIND11_MODULE(axiom_sym, m) {
       "{\"id\",\"lhs\",\"rhs\",\"lean\",\"tactic\",\"reflexive\","
       "\"atoms\"}.");
 
+  py::class_<sym::rootsum_lean_cert>(m, "RootSumLeanCert")
+      .def_readonly("eligible", &sym::rootsum_lean_cert::eligible)
+      .def_readonly("reject_reason", &sym::rootsum_lean_cert::reject_reason)
+      .def_readonly("theorem_name", &sym::rootsum_lean_cert::theorem_name)
+      .def_readonly("integrand", &sym::rootsum_lean_cert::integrand)
+      .def_readonly("antiderivative", &sym::rootsum_lean_cert::antiderivative)
+      .def_readonly("num_rootsum_terms",
+                    &sym::rootsum_lean_cert::num_rootsum_terms)
+      .def_readonly("extension_degrees",
+                    &sym::rootsum_lean_cert::extension_degrees)
+      .def_readonly("num_obligations", &sym::rootsum_lean_cert::num_obligations)
+      .def_readonly("domain_conditions",
+                    &sym::rootsum_lean_cert::domain_conditions)
+      .def_readonly("lean_theorem_block",
+                    &sym::rootsum_lean_cert::lean_theorem_block);
+
+  m.def(
+      "lean_rootsum_trace_prelude",
+      []() { return sym::lean_rootsum_trace_prelude(); },
+      py::call_guard<py::gil_scoped_release>(),
+      "Self-contained Lean 4 prelude (`0` `sorry`) defining `PolyZ`, `PolyZXT`, "
+      "`evalPolyZ` ring homomorphisms, and `scaledCompanionTracePolyXZ`.");
+
+  m.def(
+      "to_lean_rootsum",
+      [](const std::string& integrand_raw,
+         const std::string& antiderivative_raw,
+         const std::string& theorem_name, const std::string& var) {
+        return sym::to_lean_rootsum(integrand_raw, antiderivative_raw,
+                                    theorem_name, var_of(var));
+      },
+      py::arg("integrand"), py::arg("antiderivative"),
+      py::arg("theorem_name") = "ax_rootsum_cert", py::arg("var") = "x",
+      py::call_guard<py::gil_scoped_release>(),
+      "Native STL-only C++23 Lean 4 polynomial-trace & pointwise real "
+      "derivative certificate emitter for rational/log/RootSum antiderivatives.");
+
   // -------------------------------------------- versioned interface
   // Friendly-fire doctrine: llmopt version-asserts at arm time. Bump
   // INTERFACE_VERSION on ANY breaking change to a pinned name's
@@ -1123,7 +1160,9 @@ PYBIND11_MODULE(axiom_sym, m) {
   //   8 = + structured_successors (relay 2026-08-24-0 Tranche A,
   //       AX-MATHCYBER-ACTION-ABI-0: ActionProgram-addressed children
   //       alongside successors(); additive)
-  m.attr("INTERFACE_VERSION") = 8;
+  //   9 = + RootSumLeanCert, lean_rootsum_trace_prelude, to_lean_rootsum
+  //       (2026-12-06 native STL-only RootSum Lean 4 certificate emitter)
+  m.attr("INTERFACE_VERSION") = 9;
   // Build provenance (relay 2026-08-14-1 ask 1): baked at compile
   // time — the version handshake alone cannot tell two builds apart.
   m.attr("GIT_SHA") = AX_GIT_SHA;
@@ -1135,5 +1174,6 @@ PYBIND11_MODULE(axiom_sym, m) {
       "solve_batch", "emit_chain", "frontier_eval", "gate_battery",
       "PyRand", "count_ops", "replay_verify",
       "verify_size_reject_count", "LeanCert", "to_lean",
-      "sidecar_line", "structured_successors");
+      "sidecar_line", "structured_successors", "RootSumLeanCert",
+      "lean_rootsum_trace_prelude", "to_lean_rootsum");
 }

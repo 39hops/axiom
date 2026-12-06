@@ -74,4 +74,40 @@ lean_cert to_lean(const std::string& lhs_raw, const std::string& rhs_raw,
     {"id","lhs","rhs","lean","tactic","reflexive","atoms":{...}}. */
 std::string sidecar_line(const std::string& id, const lean_cert& c);
 
+/** Assumption-transparent, zero-`sorry`, zero-`native_decide` Lean 4
+    algebraic-trace and pointwise real rational-derivative certificate for
+    rational + logarithmic + Lazard-Rioboo-Trager `RootSum` antiderivatives.
+    Separates exact differential-field polynomial/companion-trace verification
+    over Z[x] and Z[x][t] from real/complex analytic `log` branch continuity:
+    real denominator and root-locus non-vanishing hypotheses (`Q_in(x) != 0`,
+    `V_0(x) != 0`, `D_red,l(x) != 0`, `Delta_inv,l(x) != 0`) are emitted
+    explicitly in `<theorem_name>_pointwise_real` and listed in
+    `domain_conditions`. Unsupported or invalid inputs (radicals, `atan`,
+    decimals, foreign symbols, zero denominators, non-squarefree `R(t)`,
+    non-coprime `G(x,t)`, or false antiderivatives) fail closed with
+    `eligible = false` and a deterministic `reject_reason`. */
+struct rootsum_lean_cert {
+  bool eligible = false;
+  std::string reject_reason;
+  std::string theorem_name;
+  std::string integrand;
+  std::string antiderivative;
+  int num_rootsum_terms = 0;
+  std::vector<int> extension_degrees;
+  int num_obligations = 0;
+  std::vector<std::string> domain_conditions;
+  std::string lean_theorem_block;
+};
+
+/** Self-contained Lean 4 prelude (`0` `sorry`) defining `PolyZ`, `PolyZXT`,
+    proved `evalPolyZ` ring homomorphisms, and `scaledCompanionTracePolyXZ`. */
+std::string lean_rootsum_trace_prelude();
+
+/** Construct a formal Lean 4 `RootSum` polynomial-trace certificate from raw
+    `sstr` integrand and antiderivative strings with respect to symbol `x`. */
+rootsum_lean_cert to_lean_rootsum(const std::string& integrand_raw,
+                                  const std::string& antiderivative_raw,
+                                  const std::string& theorem_name,
+                                  const expr& x);
+
 }  // namespace ax::sym
