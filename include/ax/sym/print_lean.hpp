@@ -110,4 +110,57 @@ rootsum_lean_cert to_lean_rootsum(const std::string& integrand_raw,
                                   const std::string& theorem_name,
                                   const expr& x);
 
+/** Assumption-transparent, zero-`sorry`, zero-`native_decide` Lean 4
+    differential-module, algebraic-trace, and typed Mathlib `Real.exp` /
+    `Real.sin` / `Real.cos` pointwise real certificate for mixed elementary +
+    algebraic `RootSum` antiderivatives:
+      F(x) = U_0(x)/V_0(x)
+           + sum_j c_j * log(V_j(x))
+           + sum_l RootSum(R_l(t), t, C_l(t) * log(G_l(x, t)))
+           + sum_k exp(U_k(x)) * [(P_k(x)/D_k(x)) * cos(W_k(x))
+                                + (Q_k(x)/D_k(x)) * sin(W_k(x))]
+    with `U_k, W_k in Q[x]` (including pure exponential `W_k == 0`, pure
+    trigonometric `U_k == 0`, polynomial u-substitutions `deg(U_k) >= 2`, and
+    rational-exponential/oscillatory products).
+    Emits:
+      1. `<theorem_name>_diff_module_and_trace_cert` (`by decide`): exact
+         univariate/bivariate polynomial quotient, squarefree Bezout, modular
+         coprimality, Newton-Girard scaled companion-trace, AND per-carrier
+         Risch exponential-oscillatory differential-module identities over Z[x];
+      2. `<theorem_name>_pointwise_real`: typed Mathlib `Real.exp`, `Real.sin`,
+         `Real.cos` equality over `(x : ℝ)` under explicit raw denominator and
+         root-locus non-vanishing hypotheses (`domain_conditions`), preserving
+         un-cancelled removable poles (`x/x -> x != 0`).
+    Fails closed (`eligible = false` + `reject_reason`) on malformed inputs,
+    decimals, radicals, `atan`, foreign symbols, zero denominators, nested
+    transcendentals inside `exp`/`sin`/`cos`/`log`, non-squarefree `R(t)`, or
+    false antiderivatives. */
+struct mixed_integral_lean_cert {
+  bool eligible = false;
+  std::string reject_reason;
+  std::string theorem_name;
+  std::string integrand;
+  std::string antiderivative;
+  int num_rootsum_terms = 0;
+  int num_log_terms = 0;
+  int num_transcendental_carriers = 0;
+  std::vector<int> extension_degrees;
+  int num_obligations = 0;
+  std::vector<std::string> domain_conditions;
+  std::string lean_theorem_block;
+};
+
+/** Self-contained Lean 4 prelude (`0` `sorry`, `0` `native_decide`) importing
+    `Mathlib.Analysis.Complex.Trigonometric` and defining `PolyZ`, `PolyZXT`,
+    proved `evalPolyZ` homomorphisms, `scaledCompanionTracePolyXZ`, and
+    `oscDerivCosNumZ` / `oscDerivSinNumZ` over `Z[x]`. */
+std::string lean_mixed_integral_prelude();
+
+/** Construct a formal Lean 4 mixed transcendental + rational + `RootSum`
+    antiderivative certificate from raw `sstr` integrand and antiderivative
+    strings with respect to symbol `x`. */
+mixed_integral_lean_cert to_lean_mixed_integral(
+    const std::string& integrand_raw, const std::string& antiderivative_raw,
+    const std::string& theorem_name, const expr& x);
+
 }  // namespace ax::sym

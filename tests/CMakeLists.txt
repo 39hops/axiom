@@ -56,6 +56,7 @@ add_executable(ax_tests
   sym/print_sstr_test.cpp
   sym/print_lean_test.cpp
   sym/rootsum_lean_test.cpp
+  sym/mixed_int_lean_test.cpp
   sym/count_ops_test.cpp
   sym/series_test.cpp
   sym/risch_test.cpp

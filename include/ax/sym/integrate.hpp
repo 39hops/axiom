@@ -36,4 +36,13 @@ std::optional<expr> integrate_rational(const expr& e, const expr& x);
     by exact symbolic Newton-power-sum trace differentiation (`verify_antiderivative`). */
 std::optional<expr> integrate_rational_complete(const expr& e, const expr& x);
 
+/** Complete mixed elementary + algebraic `RootSum` integration over Q(x):
+    combines `integrate` (linearity, u-substitution, integration by parts),
+    `integrate_rational_complete` (Lazard-Rioboo-Trager `RootSum` algebraic
+    residues), and arbitrary-degree polynomial x damped/undamped exponential
+    and trigonometric Risch differential-system integration
+    (`P(x) * exp(a*x + b) * {1, sin(w*x + phi), cos(w*x + phi)}`). Certified
+    strictly via `verify_antiderivative`. */
+std::optional<expr> integrate_complete(const expr& e, const expr& x);
+
 }  // namespace ax::sym

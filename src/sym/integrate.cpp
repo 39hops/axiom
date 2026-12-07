@@ -101,7 +101,8 @@ std::optional<expr> pow_table(const expr& u, const rational& n) {
   return u.pow(expr::num(n1)) * expr::num(rational(bigint(1)) / n1);
 }
 
-std::optional<expr> integrate_impl(const expr& e, const expr& x, int depth);
+std::optional<expr> integrate_impl(const expr& e, const expr& x, int depth,
+                                   bool allow_rootsum = false);
 
 // ---------------------------------------------------------------- core rules
 
@@ -115,13 +116,14 @@ std::optional<expr> integrate_pow_core(const expr& base, const expr& ex,
   return *t * inv(*a);
 }
 
-std::optional<expr> integrate_core(const expr& e, const expr& x, int depth) {
+std::optional<expr> integrate_core(const expr& e, const expr& x, int depth,
+                                   bool allow_rootsum = false) {
   if (!depends_on(e, x)) return e * x;
   if (e.same(x)) return rat(1, 2) * x.pow(expr::num(2));
   if (e.is_add()) {
     expr sum = expr::num(0);
     for (const expr& t : e.args()) {
-      auto part = integrate_impl(t, x, depth);
+      auto part = integrate_impl(t, x, depth, allow_rootsum);
       if (!part) return std::nullopt;
       sum = sum + *part;
     }
@@ -138,7 +140,7 @@ std::optional<expr> integrate_core(const expr& e, const expr& x, int depth) {
         c = c * f;
     }
     if (dep.size() == 1) {
-      auto part = integrate_impl(dep[0], x, depth);
+      auto part = integrate_impl(dep[0], x, depth, allow_rootsum);
       if (part) return c * *part;
     }
     return std::nullopt;  // products of dependents: heuristics
@@ -1077,6 +1079,95 @@ std::optional<expr> integrate_parts(const expr& e, const expr& x, int depth) {
   return cfree * (u * *v - *rest);
 }
 
+/** Exact Risch differential-system solver for `P(x) * exp(gamma*x + delta) *
+    {1, cos(omega*x + phi), sin(omega*x + phi)}` with `P in Q[x]` of arbitrary
+    degree and `(gamma, omega) != (0, 0)` over Q. Solves
+      (A' + gamma*A + omega*B) = C_cos,  (B' + gamma*B - omega*A) = C_sin
+    top-down from deg(P) to 0 in exact rational arithmetic. */
+std::optional<expr> integrate_exp_oscillatory_poly(const expr& e,
+                                                   const expr& x) {
+  if (!e.is_mul()) return std::nullopt;
+  expr poly_part = expr::num(1);
+  bool has_exp = false;
+  expr exp_arg = expr::num(0);
+  rational gamma{};
+  int trig_kind = 0;  // 0 = none, 1 = cos, 2 = sin
+  expr trig_arg = expr::num(0);
+  rational omega{};
+
+  for (const expr& f : e.args()) {
+    if (f.is_fn() && f.args().size() == 1 &&
+        (f.name() == "exp" || f.name() == "cos" || f.name() == "sin")) {
+      const auto p_arg = try_poly(f.args()[0], x);
+      if (!p_arg || p_arg->degree() > 1) return std::nullopt;
+      const rational slope = (p_arg->degree() >= 1) ? p_arg->coeff(1) : rational{};
+      if (f.name() == "exp") {
+        if (has_exp) {
+          exp_arg = exp_arg + f.args()[0];
+          gamma = gamma + slope;
+        } else {
+          has_exp = true;
+          exp_arg = f.args()[0];
+          gamma = slope;
+        }
+        continue;
+      }
+      if (trig_kind != 0 || slope.is_zero()) return std::nullopt;
+      trig_kind = (f.name() == "cos") ? 1 : 2;
+      trig_arg = f.args()[0];
+      omega = slope;
+      continue;
+    }
+    poly_part = poly_part * f;
+  }
+
+  if (!has_exp && trig_kind == 0) return std::nullopt;
+  const rational det = gamma * gamma + omega * omega;
+  if (det.is_zero()) return std::nullopt;
+  const auto p_opt = try_poly(poly_part, x);
+  if (!p_opt || p_opt->degree() < 0) return std::nullopt;
+
+  const int n = p_opt->degree();
+  std::vector<rational> a_cs(static_cast<std::size_t>(n + 1), rational{});
+  std::vector<rational> b_cs(static_cast<std::size_t>(n + 1), rational{});
+  for (int m = n; m >= 0; --m) {
+    const rational pm = p_opt->coeff(static_cast<std::size_t>(m));
+    rational rhs_cos = (trig_kind <= 1) ? pm : rational{};
+    rational rhs_sin = (trig_kind == 2) ? pm : rational{};
+    if (m < n) {
+      const rational m1(bigint(static_cast<long long>(m + 1)));
+      rhs_cos = rhs_cos - m1 * a_cs[static_cast<std::size_t>(m + 1)];
+      rhs_sin = rhs_sin - m1 * b_cs[static_cast<std::size_t>(m + 1)];
+    }
+    a_cs[static_cast<std::size_t>(m)] = (gamma * rhs_cos - omega * rhs_sin) / det;
+    b_cs[static_cast<std::size_t>(m)] = (omega * rhs_cos + gamma * rhs_sin) / det;
+  }
+
+  auto build_poly_expr = [&](const std::vector<rational>& cs) -> expr {
+    expr acc = expr::num(0);
+    for (std::size_t k = 0; k < cs.size(); ++k) {
+      if (cs[k].is_zero()) continue;
+      expr term = expr::num(cs[k]);
+      if (k == 1) {
+        term = term * x;
+      } else if (k > 1) {
+        term = term * x.pow(expr::num(static_cast<long long>(k)));
+      }
+      acc = acc + term;
+    }
+    return acc;
+  };
+
+  const expr a_expr = build_poly_expr(a_cs);
+  const expr b_expr = build_poly_expr(b_cs);
+  expr osc = (trig_kind == 0)
+                 ? a_expr
+                 : (a_expr * expr::fn("cos", trig_arg) +
+                    b_expr * expr::fn("sin", trig_arg));
+  if (has_exp) osc = osc * expr::fn("exp", exp_arg);
+  return osc;
+}
+
 // ----------------------------------------------------------------- dispatch
 
 /** Certify d(candidate)/dx == e strictly via exact symbolic equivalence
@@ -1086,16 +1177,20 @@ bool verify(const expr& e, const expr& anti, const expr& x) {
   return verify_antiderivative(e, anti, x) == verdict::equivalent;
 }
 
-std::optional<expr> integrate_impl(const expr& e, const expr& x, int depth) {
-  if (auto r = integrate_core(e, x, depth)) return r;
+std::optional<expr> integrate_impl(const expr& e, const expr& x, int depth,
+                                   bool allow_rootsum) {
+  if (auto r = integrate_core(e, x, depth, allow_rootsum)) return r;
   if (auto r = integrate_usub(e, x)) return r;
-  if (auto r = integrate_rational_fn(e, x)) return r;
+  if (auto r = integrate_rational_fn(e, x, allow_rootsum)) return r;
+  if (allow_rootsum) {
+    if (auto r = integrate_exp_oscillatory_poly(e, x)) return r;
+  }
   if (auto r = integrate_parts(e, x, depth)) return r;
   if (depth > 0 && (e.is_mul() || e.is_pow()) &&
       count_ops(e) <= 64 && exponents_bounded(e)) {
     const expr exp_e = expand(e);
     if (!exp_e.same(e) && exp_e.is_add() && count_ops(exp_e) <= 256) {
-      if (auto r = integrate_core(exp_e, x, depth - 1)) return r;
+      if (auto r = integrate_core(exp_e, x, depth - 1, allow_rootsum)) return r;
     }
   }
   return std::nullopt;
@@ -1132,10 +1227,18 @@ std::optional<expr> integrate_rational_complete(const expr& e, const expr& x) {
   return r;
 }
 
+std::optional<expr> integrate_complete(const expr& e, const expr& x) {
+  if (!x.is_sym())
+    throw std::invalid_argument("integrate_complete: x must be a symbol");
+  auto r = integrate_impl(e, x, kmax_parts_depth, true);
+  if (r && !verify(e, *r, x)) return std::nullopt;
+  return r;
+}
+
 std::optional<expr> integrate(const expr& e, const expr& x) {
   if (!x.is_sym())
     throw std::invalid_argument("integrate: x must be a symbol");
-  auto r = integrate_impl(e, x, kmax_parts_depth);
+  auto r = integrate_impl(e, x, kmax_parts_depth, false);
   if (r && !verify(e, *r, x)) return std::nullopt;  // safety net
   return r;
 }
