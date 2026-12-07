@@ -462,6 +462,10 @@ expr fn_outer_derivative(const std::string& name, const expr& u) {
   if (name == "acos")  // -1/sqrt(1-u^2)
     return -((expr::num(1) - u.pow(expr::num(2)))
                  .pow(expr::num(rational(bigint(-1), bigint(2)))));
+  if (name == "tanh")  // 1 - tanh(u)^2
+    return expr::num(1) - expr::fn("tanh", u).pow(expr::num(2));
+  if (name == "sinh") return expr::fn("cosh", u);
+  if (name == "cosh") return expr::fn("sinh", u);
   throw std::logic_error("diff: unknown function " + name);
 }
 

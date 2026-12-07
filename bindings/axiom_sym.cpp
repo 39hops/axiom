@@ -16,6 +16,7 @@
 #include <ax/par/pool.hpp>
 #include <ax/pyrand/pyrand.hpp>
 #include <ax/sym/count_ops.hpp>
+#include <ax/sym/math_ir.hpp>
 #include <ax/search/action.hpp>
 #include <ax/search/inverse.hpp>
 #include <ax/search/search.hpp>
@@ -1188,40 +1189,141 @@ PYBIND11_MODULE(axiom_sym, m) {
       "typed Mathlib Real.exp/sin/cos pointwise certificate emitter for mixed "
       "transcendental + rational + log + RootSum antiderivatives.");
 
+  // -------------------------------------------- Phase D: MathIR DAG & Domain Equivalence
+  py::class_<sym::math_ir_program>(m, "MathIRProgram")
+      .def_readonly("input_vars", &sym::math_ir_program::input_vars)
+      .def_readonly("output_regs", &sym::math_ir_program::output_regs)
+      .def_readonly("tree_op_count", &sym::math_ir_program::tree_op_count)
+      .def_readonly("dag_op_count", &sym::math_ir_program::dag_op_count)
+      .def("num_instrs",
+           [](const sym::math_ir_program& p) { return p.instrs.size(); })
+      .def("to_text", &sym::math_ir_to_text)
+      .def("to_exprs", &sym::math_ir_to_exprs)
+      .def("serialize",
+           [](const sym::math_ir_program& p) {
+             return py::bytes(sym::serialize_math_ir(p));
+           });
+
+  py::class_<sym::domain_equivalence_report>(m, "DomainEquivalenceReport")
+      .def_readonly("classification",
+                    &sym::domain_equivalence_report::classification)
+      .def_readonly("lhs_domain_conditions",
+                    &sym::domain_equivalence_report::lhs_domain_conditions)
+      .def_readonly("rhs_domain_conditions",
+                    &sym::domain_equivalence_report::rhs_domain_conditions)
+      .def_readonly("extra_conditions_required",
+                    &sym::domain_equivalence_report::extra_conditions_required)
+      .def_readonly("witness_point",
+                    &sym::domain_equivalence_report::witness_point)
+      .def_readonly("witness_abs_diff",
+                    &sym::domain_equivalence_report::witness_abs_diff);
+
+  m.def(
+      "lower_to_math_ir",
+      [](const std::vector<sym::expr>& outputs,
+         const std::vector<std::string>& input_vars) {
+        return sym::lower_to_math_ir(outputs, input_vars);
+      },
+      py::arg("outputs"), py::arg("input_vars"),
+      py::call_guard<py::gil_scoped_release>(),
+      "Lower canonical `Expr` outputs to a CSE-deduplicated `MathIRProgram`.");
+
+  m.def(
+      "lower_raw_to_math_ir",
+      [](const std::vector<std::string>& raw_outputs,
+         const std::vector<std::string>& input_vars) {
+        return sym::lower_raw_strings_to_math_ir(raw_outputs, input_vars);
+      },
+      py::arg("raw_outputs"), py::arg("input_vars"),
+      py::call_guard<py::gil_scoped_release>(),
+      "Lower raw expression strings to a CSE-deduplicated `MathIRProgram` "
+      "without expanding powers or cancelling syntactic poles.");
+
+  m.def(
+      "deserialize_math_ir",
+      [](py::bytes blob) {
+        return sym::deserialize_math_ir(std::string(blob));
+      },
+      py::arg("blob"), py::call_guard<py::gil_scoped_release>(),
+      "Deserialize and CRC-32-verify an `AXIR` binary bytecode container.");
+
+  m.def(
+      "eval_math_ir_int64",
+      [](const sym::math_ir_program& prog,
+         const std::vector<std::int64_t>& inputs, std::size_t max_ops) {
+        const auto res = sym::eval_math_ir_int64(prog, inputs, max_ops);
+        py::dict out;
+        out["status"] = sym::math_ir_status_name(res.status);
+        out["values"] = res.values;
+        out["message"] = res.message;
+        return out;
+      },
+      py::arg("prog"), py::arg("inputs"), py::arg("max_ops") = 100000,
+      "Checked 64-bit integer contract evaluation (fail-closed on overflow).");
+
+  m.def(
+      "eval_math_ir_rational",
+      [](const sym::math_ir_program& prog,
+         const std::vector<std::pair<std::string, std::string>>& inputs_nd,
+         std::size_t max_ops) {
+        std::vector<ax::rational> q_in;
+        q_in.reserve(inputs_nd.size());
+        for (const auto& [ns, ds] : inputs_nd) {
+          q_in.emplace_back(ax::bigint(ns), ax::bigint(ds));
+        }
+        const auto res = sym::eval_math_ir_rational(prog, q_in, max_ops);
+        std::vector<std::string> str_vals;
+        str_vals.reserve(res.values.size());
+        for (const auto& q : res.values) str_vals.push_back(q.to_string());
+        py::dict out;
+        out["status"] = sym::math_ir_status_name(res.status);
+        out["values"] = str_vals;
+        out["message"] = res.message;
+        return out;
+      },
+      py::arg("prog"), py::arg("inputs_nd"), py::arg("max_ops") = 100000,
+      "Exact arbitrary-precision `ax::rational` contract evaluation.");
+
+  m.def(
+      "eval_math_ir_double_batch",
+      [](const sym::math_ir_program& prog,
+         const std::vector<double>& inputs_flat, std::size_t n_rows,
+         std::size_t max_ops_per_row) {
+        const auto res = sym::eval_math_ir_double_batch(
+            prog, inputs_flat, n_rows, max_ops_per_row);
+        py::dict out;
+        out["status"] = sym::math_ir_status_name(res.status);
+        out["values"] = res.values;
+        out["message"] = res.message;
+        return out;
+      },
+      py::arg("prog"), py::arg("inputs_flat"), py::arg("n_rows"),
+      py::arg("max_ops_per_row") = 100000,
+      "Deterministic IEEE binary64 batch evaluation with fail-closed domain checks.");
+
+  m.def(
+      "classify_functional_equivalence",
+      [](const std::string& raw_lhs, const std::string& raw_rhs,
+         const std::vector<std::string>& vars) {
+        return sym::classify_functional_equivalence(raw_lhs, raw_rhs, vars);
+      },
+      py::arg("raw_lhs"), py::arg("raw_rhs"),
+      py::arg("vars") = std::vector<std::string>{"x"},
+      py::call_guard<py::gil_scoped_release>(),
+      "Raw-domain-aware symbolic equivalence classifier (`EXACT_IDENTITY` | "
+      "`CONDITIONAL_IDENTITY` | `NOT_EQUIVALENT` | `UNRESOLVED`).");
+
   // -------------------------------------------- versioned interface
   // Friendly-fire doctrine: llmopt version-asserts at arm time. Bump
   // INTERFACE_VERSION on ANY breaking change to a pinned name's
   // signature or semantics; additions bump it too so arms can require
   // the surface they use. History:
-  //   1 = parse_sstr/diff/canonical/equivalent/equivalent_mod_const/
-  //       solve/emit_chain (pre-relay surface)
-  //   2 = + verify_edge, dead_mask, dead_reason, solve_batch,
-  //       predecessors (relays 2026-07-27-0 / -2)
-  //   3 = + frontier_eval, gate_battery (relay 2026-07-27-4)
-  //   4 = solve_batch rows gain the expired flag: (solved, plies,
-  //       nodes, expired) — BREAKING; censored != fact (E4 amendment)
-  //   5 = + successors, successors_dist (relay -9 ask 2: forward
-  //       rule-fire enumeration + prior-weighted distribution)
-  //   6 = the relay 2026-08-14-1/-3 batch, bundled so llmopt re-pins
-  //       once: predecessors returns {rows, expired} instead of a
-  //       bare list (BREAKING; deadline-truncated inverse sets were
-  //       a silent partial), + GIT_SHA/BUILD_TIME provenance attrs,
-  //       + PyRand (bit-exact random.Random twin), + count_ops
-  //       (sympy-exact)
-  //   7 = the relay 2026-08-11-1 counter-book batch, one bump:
-  //       + replay_verify, verify_size_reject_count, LeanCert,
-  //       to_lean, sidecar_line here; the RNS/CRT + NPRIMES +
-  //       anchor2 ledger + acc-gemm/sha256 exposures land on
-  //       intbirth (which gains INTERFACE_VERSION = 1)
-  //   8 = + structured_successors (relay 2026-08-24-0 Tranche A,
-  //       AX-MATHCYBER-ACTION-ABI-0: ActionProgram-addressed children
-  //       alongside successors(); additive)
-  //   9 = + RootSumLeanCert, lean_rootsum_trace_prelude, to_lean_rootsum
-  //       (2026-12-06 native STL-only RootSum Lean 4 certificate emitter)
-  //   10 = + integrate_complete, MixedIntegralLeanCert,
-  //        lean_mixed_integral_prelude, to_lean_mixed_integral
-  //        (2026-12-07 mixed transcendental + rational + RootSum Lean 4 emitter)
-  m.attr("INTERFACE_VERSION") = 10;
+  //   1..10: see git history
+  //   11 = + tanh/sinh/cosh support in parse/eval/diff, + MathIRProgram,
+  //        DomainEquivalenceReport, lower_to_math_ir, lower_raw_to_math_ir,
+  //        deserialize_math_ir, eval_math_ir_int64, eval_math_ir_rational,
+  //        eval_math_ir_double_batch, classify_functional_equivalence
+  m.attr("INTERFACE_VERSION") = 11;
   // Build provenance (relay 2026-08-14-1 ask 1): baked at compile
   // time — the version handshake alone cannot tell two builds apart.
   m.attr("GIT_SHA") = AX_GIT_SHA;
@@ -1236,5 +1338,9 @@ PYBIND11_MODULE(axiom_sym, m) {
       "sidecar_line", "structured_successors", "RootSumLeanCert",
       "lean_rootsum_trace_prelude", "to_lean_rootsum",
       "integrate_complete", "MixedIntegralLeanCert",
-      "lean_mixed_integral_prelude", "to_lean_mixed_integral");
+      "lean_mixed_integral_prelude", "to_lean_mixed_integral",
+      "MathIRProgram", "DomainEquivalenceReport",
+      "lower_to_math_ir", "lower_raw_to_math_ir", "deserialize_math_ir",
+      "eval_math_ir_int64", "eval_math_ir_rational",
+      "eval_math_ir_double_batch", "classify_functional_equivalence");
 }
