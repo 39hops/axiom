@@ -42,6 +42,7 @@ add_library(axiom STATIC
   src/sym/print_lean_rootsum.cpp
   src/sym/print_lean_mixed_int.cpp
   src/sym/count_ops.cpp
+  src/sym/math_ir.cpp
   src/sym/series.cpp
   src/sym/series_oracle.cpp
   src/sym/risch.cpp

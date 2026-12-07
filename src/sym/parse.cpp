@@ -10,8 +10,9 @@ namespace ax::sym {
 
 namespace {
 
-constexpr std::array<std::string_view, 9> kKnownFns = {
-    "sin", "cos", "tan", "exp", "log", "sqrt", "atan", "asin", "acos"};
+constexpr std::array<std::string_view, 12> kKnownFns = {
+    "sin",  "cos",  "tan",  "exp",  "log",  "sqrt",
+    "atan", "asin", "acos", "tanh", "sinh", "cosh"};
 
 /** Search carriers: name -> {min_args, max_args}. */
 struct carrier_spec {

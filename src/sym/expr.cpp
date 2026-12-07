@@ -443,6 +443,9 @@ double expr::eval(const std::map<std::string, double>& env) const {
       if (n.nm == "atan") return std::atan(x);
       if (n.nm == "asin") return std::asin(x);
       if (n.nm == "acos") return std::acos(x);
+      if (n.nm == "tanh") return std::tanh(x);
+      if (n.nm == "sinh") return std::sinh(x);
+      if (n.nm == "cosh") return std::cosh(x);
       throw std::logic_error("expr::eval: unknown function " + n.nm);
     }
   }
