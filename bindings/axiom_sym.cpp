@@ -194,6 +194,16 @@ PYBIND11_MODULE(axiom_sym, m) {
       "exact Lazard-Rioboo-Trager algebraic RootSum terms.");
 
   m.def(
+      "integrate_complete",
+      [](const sym::expr& integrand, const std::string& var) {
+        return sym::integrate_complete(integrand, var_of(var));
+      },
+      py::arg("integrand"), py::arg("var") = "x",
+      py::call_guard<py::gil_scoped_release>(),
+      "Complete certified mixed elementary + algebraic RootSum integration "
+      "over Q(x) (rational + log + RootSum + exp + sin/cos + u-sub + IBP).");
+
+  m.def(
       "verify_edge",
       [](const sym::expr& parent, const sym::expr& child) {
         return ax::search::verify_edge(
@@ -1132,6 +1142,52 @@ PYBIND11_MODULE(axiom_sym, m) {
       "Native STL-only C++23 Lean 4 polynomial-trace & pointwise real "
       "derivative certificate emitter for rational/log/RootSum antiderivatives.");
 
+  py::class_<sym::mixed_integral_lean_cert>(m, "MixedIntegralLeanCert")
+      .def_readonly("eligible", &sym::mixed_integral_lean_cert::eligible)
+      .def_readonly("reject_reason",
+                    &sym::mixed_integral_lean_cert::reject_reason)
+      .def_readonly("theorem_name", &sym::mixed_integral_lean_cert::theorem_name)
+      .def_readonly("integrand", &sym::mixed_integral_lean_cert::integrand)
+      .def_readonly("antiderivative",
+                    &sym::mixed_integral_lean_cert::antiderivative)
+      .def_readonly("num_rootsum_terms",
+                    &sym::mixed_integral_lean_cert::num_rootsum_terms)
+      .def_readonly("num_log_terms",
+                    &sym::mixed_integral_lean_cert::num_log_terms)
+      .def_readonly("num_transcendental_carriers",
+                    &sym::mixed_integral_lean_cert::num_transcendental_carriers)
+      .def_readonly("extension_degrees",
+                    &sym::mixed_integral_lean_cert::extension_degrees)
+      .def_readonly("num_obligations",
+                    &sym::mixed_integral_lean_cert::num_obligations)
+      .def_readonly("domain_conditions",
+                    &sym::mixed_integral_lean_cert::domain_conditions)
+      .def_readonly("lean_theorem_block",
+                    &sym::mixed_integral_lean_cert::lean_theorem_block);
+
+  m.def(
+      "lean_mixed_integral_prelude",
+      []() { return sym::lean_mixed_integral_prelude(); },
+      py::call_guard<py::gil_scoped_release>(),
+      "Self-contained Lean 4 prelude (`0` `sorry`) importing Mathlib "
+      "`Real.exp`/`Real.sin`/`Real.cos` and defining `PolyZ`, `PolyZXT`, "
+      "`scaledCompanionTracePolyXZ`, and `oscDerivCosNumZ`/`oscDerivSinNumZ`.");
+
+  m.def(
+      "to_lean_mixed_integral",
+      [](const std::string& integrand_raw,
+         const std::string& antiderivative_raw,
+         const std::string& theorem_name, const std::string& var) {
+        return sym::to_lean_mixed_integral(integrand_raw, antiderivative_raw,
+                                           theorem_name, var_of(var));
+      },
+      py::arg("integrand"), py::arg("antiderivative"),
+      py::arg("theorem_name") = "ax_mixed_int_cert", py::arg("var") = "x",
+      py::call_guard<py::gil_scoped_release>(),
+      "Native STL-only C++23 Lean 4 differential-module, algebraic-trace & "
+      "typed Mathlib Real.exp/sin/cos pointwise certificate emitter for mixed "
+      "transcendental + rational + log + RootSum antiderivatives.");
+
   // -------------------------------------------- versioned interface
   // Friendly-fire doctrine: llmopt version-asserts at arm time. Bump
   // INTERFACE_VERSION on ANY breaking change to a pinned name's
@@ -1162,7 +1218,10 @@ PYBIND11_MODULE(axiom_sym, m) {
   //       alongside successors(); additive)
   //   9 = + RootSumLeanCert, lean_rootsum_trace_prelude, to_lean_rootsum
   //       (2026-12-06 native STL-only RootSum Lean 4 certificate emitter)
-  m.attr("INTERFACE_VERSION") = 9;
+  //   10 = + integrate_complete, MixedIntegralLeanCert,
+  //        lean_mixed_integral_prelude, to_lean_mixed_integral
+  //        (2026-12-07 mixed transcendental + rational + RootSum Lean 4 emitter)
+  m.attr("INTERFACE_VERSION") = 10;
   // Build provenance (relay 2026-08-14-1 ask 1): baked at compile
   // time — the version handshake alone cannot tell two builds apart.
   m.attr("GIT_SHA") = AX_GIT_SHA;
@@ -1175,5 +1234,7 @@ PYBIND11_MODULE(axiom_sym, m) {
       "PyRand", "count_ops", "replay_verify",
       "verify_size_reject_count", "LeanCert", "to_lean",
       "sidecar_line", "structured_successors", "RootSumLeanCert",
-      "lean_rootsum_trace_prelude", "to_lean_rootsum");
+      "lean_rootsum_trace_prelude", "to_lean_rootsum",
+      "integrate_complete", "MixedIntegralLeanCert",
+      "lean_mixed_integral_prelude", "to_lean_mixed_integral");
 }
